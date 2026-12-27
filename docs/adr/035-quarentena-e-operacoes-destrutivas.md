@@ -1,5 +1,5 @@
 
-**Estado:** proposto (2026-12-24) · código e testes locais por rever; **sem commit nem promotion**.
+**Estado:** proposto (2026-12-24) · código implementado, testado e em `main` desde 2026-12-27 (`0bfc7f8`); **promoção à Oracle pendente** — ensaio no Lima após a rotação de 1-1-2027 (decisão de sequência de 27-12, diario entrada 45; checklist em `docs/ensaio-lima-promocao-adr-035.md`).
 **Liga a:** ADR-006 (ingestão), ADR-019 (G3), ADR-017 (custo), ADR-021 (rotação), ADR-028 (restauro), ADR-034 (riscos aceites).
 
 ## 1. Contexto
