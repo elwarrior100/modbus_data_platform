@@ -580,9 +580,10 @@ O registo do dia a dia (o que se fez, medições, incidentes) está em [`docs/di
 objetivos, as fases e os seus DoD. O estado de cada fase está no seu cabeçalho (secção 8) e o de cada decisão no
 [índice dos ADRs](adr/README.md).
 
-**Em revisão local (2026-12-24), sem commit nem promotion:** quarentena de lotes com erro determinístico de conversão,
+**Commitado e pushed a 2026-12-27 (`0bfc7f8`), promoção pendente:** quarentena de lotes com erro determinístico de conversão,
 NULL condicionais no G3, endurecimento de restauro/rotação/prune e isolamento S5 do node-exporter. A decisão está no
-ADR-035; a promoção espera revisão e ensaio no Lima, incluindo a mudança de namespace do node-exporter.
+ADR-035; a promoção espera revisão e ensaio no Lima (checklist em `docs/ensaio-lima-promocao-adr-035.md`), incluindo a
+mudança de namespace do node-exporter. Resultados dos testes registados no `diario.md` (entrada 44).
 
 A seguir (atualizado a 24-12):
 1. **Esperas:** validação do ML ao vivo até ~05-01-2027 (fecha a Fase 8); antes disso, `python -m ml.registry seal` na

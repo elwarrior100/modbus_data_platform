@@ -485,3 +485,36 @@ código e explica-o; ver CLAUDE.md.)*
     produção). Na `industrial-ui`: o modo real lia uma vista que não existe (`gold.latest_stable`), sinais com nomes
     errados (`vibration`, `temperature`) e valores típicos inventados, o estado por um limiar de potência (nunca
     mostrava avarias) e a disponibilidade como média de rácios; tudo corrigido, com testes do contrato.
+42. ✅ (2026-12-20) **Fase 10 concluída (interface própria)** — entrada reconstruída a 27-12 a partir do PLAN §8 e do
+    ADR-029 §11 (a entrada original nunca foi escrita). DoD na Oracle: https://industrial.taila669aa.ts.net, latência
+    p95 3,29 s, 57 MiB, as 3 perguntas respondidas só na página, kWh/m³ por turno = Superset, telemóvel. Repositório
+    `industrial-ui` (ADR-029).
+43. 🟡 (2026-12-24) **Avaliação independente de 24-12 e ADR-035 proposto** — entrada reconstruída a 27-12 a partir do
+    PLAN §13 e do ADR-035 §1. A revisão encontrou quatro classes de falha: um lote com dados deterministicamente
+    inválidos a poder bloquear o writer; NULL a transformar validações G3 em UNKNOWN; restauro/rotação/prune com
+    caminhos que mascaravam erros ou presumiam prova de restauro; e a exceção de hostPath forjável por label +
+    ServiceAccount. O ADR-035 propõe seis decisões (quarentena só para erros determinísticos dos dados; NULL no G3
+    por coluna e condição, nos IDs existentes; restauro e rotação fail-closed; cost-guard sempre armado; prune
+    destrutivo com prova ligada ao destino; S5 por isolamento, não por labels). O código ficou local, por rever.
+    (As correções da avaliação 10-12b já tinham sido commitadas em `0e508b2` e `5176f41`.)
+44. ✅ (2026-12-27) **Findings da revisão de 24-12 implementados, testados, commitados e pushed** — as quatro
+    correções deste repositório: (1) `DataError` só para erros determinísticos de dados/conversão em
+    `bronze.to_table()` — `ArrowCancelled`, `ArrowMemoryError`, `ArrowCapacityError` e `ArrowNotImplementedError`
+    propagam e o lote fica `pending` (hierarquia do pyarrow 26.0.1 verificada empiricamente; `ArrowInvalid` e
+    `ArrowTypeError` continuam abrangidos por serem subclasses de `ValueError`/`TypeError`); (2) G3-02 com anti-join
+    contra as séries do catálogo (tabela vazia ou série removida inteira, que o GROUP BY sozinho não via) e grelha de
+    1440 minutos no `fact_tag_minute`; (3) G3-03 exige `mtbf_h`/`mttr_h` com `failures > 0` e `alarms_per_24h_run`
+    com `run_s > 0` nos ativos com o sinal `alarm` (NULL legítimo preservado: CHILLER-01 sem o sinal, `failures = 0`);
+    (4) migração SQLite→Postgres com `quarantined` entre os estados terminais (`TERMINAL` do spool) — não volta a
+    `pending` nem é reprocessado. **Testes executados (resultados exatos):** 18 casos novos (4 no writer, 12 no G3,
+    2 na migração). Suíte ingest com INGEST_TEST_DSN local: 41 passed, 18 skipped (ambientais: lakeFS real,
+    timescaledb). Suíte pipelines: 251 passed, 31 skipped (+9 skipped em test_lakefs_integration.py; com
+    SERVING_TEST_DSN os 18 de test_gate_results/test_gold_serving/test_audit passaram). Focused repetido antes do
+    commit: 13 passed (writer+migrate) e 42 passed (G3). Commit `0bfc7f8` (21 ficheiros, +614/−77) pushed para
+    origin/main (`e4a3cbe..0bfc7f8`); working tree limpo; corta-custos intocado (zero alterações em envs/,
+    terraform/, ot/, quality/, governance/). **Nota de honestidade:** o ADR-035 §4 pedia estes resultados registados
+    no diario.md ANTES do commit/promotion; ficaram registados aqui depois do push — fica a nota. A promoção à
+    Oracle continua pendente: ensaio no Lima (ver `docs/ensaio-lima-promocao-adr-035.md`), incluindo a mudança de
+    namespace do node-exporter (S5). **A seguir:** rotação do lakeFS a 1-1-2027; fecho da validação do ML ~05-01-2027
+    com runbook em `docs/fecho-validacao-ml-2027-01.md` (o `seal` corre na Oracle, por ti); `delete-old` ~31-01-2027;
+    `SILVER_APPLY` ~23-02-2027.
