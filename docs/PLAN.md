@@ -477,7 +477,7 @@ desse componente. A única exceção manual é o `om.sh up [horas]`, que expira 
 ## 12. Estrutura de repositório proposta
 
 ```
-modbus_data_plataform/
+modbus_data_platform/
 ├── CLAUDE.md                 regras de colaboração
 ├── README.md                 arquitetura + como arrancar (Fase 9)
 ├── docs/

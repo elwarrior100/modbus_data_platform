@@ -24,7 +24,7 @@ cluster (local e Oracle) aplica; e que esse repositório **sirva também para pr
 | Repositório | Conteúdo | Muda quando |
 |---|---|---|
 | **`gitops`** (plataforma, genérico) | Terraform, plataforma partilhada, lista de projetos, ajustes por ambiente | muda a configuração ou a versão de uma imagem |
-| **um por projeto** (o atual é o primeiro: `modbus_data_plataform`) | código, DAGs, Dockerfiles, testes, docs, CI que publica imagens | se programa |
+| **um por projeto** (o atual é o primeiro: `modbus_data_platform`) | código, DAGs, Dockerfiles, testes, docs, CI que publica imagens | se programa |
 
 Não partir mais (um repositório por `ot`/`ingest`/`pipelines`): partilham contratos (envelope, catálogo, bronze) e os
 testes atravessam-nos (semana sintética). Para uma pessoa só, versões coordenadas entre repositórios são custo sem ganho.

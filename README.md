@@ -1,4 +1,4 @@
-# modbus_data_plataform
+# modbus_data_platform
 
 Uma **fábrica simulada** (uma bomba, um motor e um chiller) fala Modbus por RS-232. As leituras são traduzidas para
 OPC UA, guardadas num data lake versionado (lakeFS), limpas e verificadas por *gates* de qualidade, agregadas em KPIs

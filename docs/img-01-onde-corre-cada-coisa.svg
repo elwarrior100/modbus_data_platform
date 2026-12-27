@@ -8,7 +8,7 @@
 <text x="150" y="68" font-size="12" fill="#444" text-anchor="start">onde tu e eu trabalhamos</text>
 <rect x="40" y="90" width="215" height="92" rx="9" fill="#ffffff" stroke="#8a8a85" stroke-width="1"/>
 <text x="54" y="113" font-weight="bold" fill="#2c2c2a">Pasta do projeto</text>
-<text x="54" y="134" font-size="12.5"  fill="#2c2c2a">modbus_data_plataform</text>
+<text x="54" y="134" font-size="12.5"  fill="#2c2c2a">modbus_data_platform</text>
 <text x="54" y="152" font-size="12.5"  fill="#2c2c2a">código, manifestos, docs</text>
 <text x="54" y="170" font-size="12.5"  fill="#2c2c2a">(o git vive aqui)</text>
 <rect x="40" y="200" width="215" height="92" rx="9" fill="#ffffff" stroke="#8a8a85" stroke-width="1"/>

@@ -182,7 +182,7 @@ O Argo CD é um **comparador que nunca descansa**. Em cada ciclo faz três coisa
 O que ele vigia está escrito numa "Application", que é um objeto do próprio cluster. A nossa
 aplicação `data` diz, em resumo:
 
-    repositório : git@github.com:elwarrior100/modbus_data_plataform.git
+    repositório : git@github.com:elwarrior100/modbus_data_platform.git
     ramo        : main
     pasta       : platform/k8s            (só os ficheiros do Postgres, SeaweedFS e lakeFS)
     destino     : o nosso cluster, namespace data
