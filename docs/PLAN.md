@@ -580,7 +580,11 @@ O registo do dia a dia (o que se fez, medições, incidentes) está em [`docs/di
 objetivos, as fases e os seus DoD. O estado de cada fase está no seu cabeçalho (secção 8) e o de cada decisão no
 [índice dos ADRs](adr/README.md).
 
-A seguir (atualizado a 23-12):
+**Em revisão local (2026-12-24), sem commit nem promotion:** quarentena de lotes com erro determinístico de conversão,
+NULL condicionais no G3, endurecimento de restauro/rotação/prune e isolamento S5 do node-exporter. A decisão está no
+ADR-035; a promoção espera revisão e ensaio no Lima, incluindo a mudança de namespace do node-exporter.
+
+A seguir (atualizado a 24-12):
 1. **Esperas:** validação do ML ao vivo até ~05-01-2027 (fecha a Fase 8); antes disso, `python -m ml.registry seal` na
    Oracle (Stéphane). O sha256 já é obrigatório por omissão desde 23-12 (fail-closed); `ML_ALLOW_UNSEALED=1` é a
    escape hatch temporária de migração — remover depois do seal.

@@ -21,10 +21,12 @@ alguém ler o email a tempo. O Stéphane pediu um mecanismo que **pare sozinho**
    - faz **SOFTSTOP** à própria VM: um encerramento ordenado (o k3s tem encerramento gracioso), para o lakeFS e o
      SeaweedFS não ficarem corrompidos. Com a VM parada não corre nenhum job, logo não há pedidos ao Object Storage.
    - **Nunca apaga nada:** dados, buckets, volumes e backups ficam.
-3. **Permissões mínimas** (`terraform/oracle/cost-guard.tf`):
+3. **Permissões e S7** (`terraform/oracle/cost-guard.tf`):
    - ler orçamentos;
    - criar e consultar quotas, mas **não alterar nem apagar** (uma VM comprometida não consegue levantar uma quota);
-   - ações de energia em instâncias (a VM é a única da conta).
+   - `INSTANCE_POWER_ACTIONS` **em toda a tenancy**, requisito explícito do Stéphane (S7, ADR-034). O script atual
+     faz SOFTSTOP apenas da própria `$INSTANCE`; a permissão mais ampla é um risco residual aceite, e uma segunda VM
+     não fica automaticamente coberta pelo script.
 4. **Alarmes:** "COST LIMIT reached" quando `cost_guard_spend ≥ 1`, e "cost guard not running" quando não há valor
    há 3 h.
 5. **Retoma** por uma pessoa, a partir do Mac (`scripts/cost-guard-resume.sh`):
@@ -64,6 +66,9 @@ alguém ler o email a tempo. O Stéphane pediu um mecanismo que **pare sozinho**
 - **Só avisos:** dependem de alguém ler o email a tempo.
 
 ## Consequências e limites
+- **Durante `restore-mode.sh on`, o guarda continua armado** (aditamento de 2026-12-24, ADR-035). Não escreve nos
+  dados restaurados e suspender o corta-custos seria inseguro; se atingir o limite, o SOFTSTOP interrompe o restauro
+  graciosamente e tem de ser resolvido antes de continuar.
 - **A faturação chega com 6 a 24 h de atraso.** O guarda põe um teto a um descontrolo, não evita os primeiros
   cêntimos; isso é trabalho dos avisos a €0,01.
 - **Com a VM parada, toda a plataforma na Oracle para**, incluindo a ingestão: o que o PLC produzir nesse intervalo

@@ -27,12 +27,18 @@ class Writer:
         if current.state in TERMINAL:
             return current.state
         events, branch = self.spool.rows(batch.batch_id), f"etl-{batch.batch_id}"
-        parts = bronze.partitions(events, batch.batch_id, self.prefix)
-
         self.lake.ensure_branch(branch, self.target)
         self.hook("branch")
+        try:
+            parts = bronze.partitions(events, batch.batch_id, self.prefix)
+        except bronze.DataError as error:
+            return self._quarantine(batch, branch, error)
         for path, rows in parts.items():
-            self.lake.upload(branch, path, bronze.to_parquet(bronze.to_table(rows, batch.batch_id)))
+            try:
+                table = bronze.to_table(rows, batch.batch_id)
+            except bronze.DataError as error:
+                return self._quarantine(batch, branch, error)
+            self.lake.upload(branch, path, bronze.to_parquet(table))
             self.hook("upload")
 
         self.lake.commit(branch, f"bronze: lote {batch.batch_id}", {
@@ -60,6 +66,22 @@ class Writer:
         log.info("lote %s exportado: %d linhas em %d partições", batch.batch_id, len(events), len(parts))
         return "exported"
 
+    def _quarantine(self, batch: Batch, branch: str, error: bronze.DataError) -> str:
+        """Dados deterministicamente inválidos: terminal, com autópsia, sem bloquear os lotes seguintes.
+
+        O branch não é merged nem apagado. Se a escrita do relatório ou a atualização do spool falhar,
+        a exceção propaga-se e o lote continua pending para uma nova tentativa.
+        """
+        detail = str(error)
+        report = {"passed": False, "error": "invalid_bronze_data", "detail": detail}
+        self.lake.upload(branch, f"{self.prefix}/_quarantined/{batch.batch_id}/data_error.json",
+                         json.dumps(report, indent=2).encode())
+        self.lake.commit(branch, f"quarentena: lote {batch.batch_id} com dados inválidos",
+                         {"batch_id": batch.batch_id, "data_error": "invalid_bronze_data"})
+        self.spool.set_state(batch.batch_id, "quarantined", detail)
+        log.error("lote %s QUARENTENADO: %s; branch %s fica para autópsia", batch.batch_id, detail, branch)
+        return "quarantined"
+
     def _reject(self, batch: Batch, branch: str, violations: list[g1.Violation]) -> str:
         """Gate falhado: o branch fica por juntar, com o relatório, e o main não é tocado."""
         report = g1.report(violations)
@@ -74,12 +96,11 @@ class Writer:
     def run_once(self) -> list[tuple[str, str]]:
         """Retoma os lotes por acabar e forma e escreve os novos que já estejam prontos.
 
-        NOTE (2026-12-23): a izolação de exceções por lote foi tentada e revertida.
-        Os testes de crash/recovery (test_killing_the_writer_at_every_step) dependem de as
-        exceções se propagarem para simular o writer a morrer e reiniciar. O problema real
-        (um lote com dados deterministicamente inválidos, ex. status_code=-1 que falha a
-        conversão pyarrow, bloquear todos os seguintes) precisa de distinguir erros de dados
-        de crashes de infraestrutura — trabalho futuro."""
+        Erros determinísticos de conversão são tratados dentro de `process()` como quarentena
+        terminal; as restantes exceções propagam-se de propósito. Os testes de crash/recovery
+        (test_killing_the_writer_at_every_step) dependem desse comportamento para simular o
+        writer a morrer e reiniciar, e erros de infraestrutura não podem ser convertidos em
+        quarentena."""
         done = [(b.batch_id, self.process(b)) for b in self.spool.unfinished()]
         while batch := self.spool.assign_batch(self.max_rows, self.max_age_s, self.now()):
             done.append((batch.batch_id, self.process(batch)))

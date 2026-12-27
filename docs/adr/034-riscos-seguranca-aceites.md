@@ -1,7 +1,7 @@
 # ADR-034: Riscos de segurança aceites — identidade por VM, lakeFS admin único, credenciais partilhadas
 
 **Estado:** aceite (Stéphane, 2026-12-23). Documenta riscos conhecidos e as mitigações aplicadas.
-**Liga a:** ADR-008 (gates e impoição), ADR-030 (identidades no lakeFS), ADR-011 (segredos OCI Vault),
+**Liga a:** ADR-008 (gates e imposição), ADR-030 (identidades no lakeFS), ADR-011 (segredos OCI Vault),
 ADR-014 (acesso e isolamento de rede), repo `platform` (NetworkPolicies, admission policies).
 
 ## 1. Contexto
@@ -96,3 +96,16 @@ Estes riscos são **aceites** para um projeto pessoal a custo zero. As mitigaç�
 (rede restritiva, hooks fail-closed, auditoria, admission policies) reduzem a probabilidade e
 deteta compromisso. A revisão de 2026-12-23 declarou-os "bloqueantes para produção empresarial" —
 para um projeto pessoal com dados simulados, são riscos documentados e monitorizados.
+
+## 7. S7 — `INSTANCE_POWER_ACTIONS` em toda a tenancy (requisito explícito)
+
+**O risco:** a identidade da VM pode pedir ações de energia sobre qualquer instância da tenancy, não apenas sobre si
+própria. Se estiver comprometida, pode desligar outras instâncias.
+
+**Porque é aceite:** o Stéphane definiu isto como requisito (**must**), para o guarda poder funcionar como kill-switch
+global, incluindo uma eventual segunda VM. Não se deve «corrigir» esta permissão contra esse requisito.
+
+**Mitigações e limite atual:** o CronJob faz SOFTSTOP apenas da própria `$INSTANCE`; as quotas só podem ser criadas e
+inspecionadas, não apagadas pela VM; os alarmes e o limite de €1/mês mantêm-se. Uma segunda VM **não** fica
+automaticamente coberta pelo script atual. O risco residual de uma identidade comprometida poder afetar outras
+instâncias mantém-se e está aqui registado (2026-12-24).

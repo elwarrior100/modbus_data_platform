@@ -142,12 +142,20 @@ O mesmo desenho do G2: o **G3** (Python, `pipelines/src/gold/g3.py`) decide e es
 | Regra | Verifica | `warn` | `blocker` |
 |---|---|---|---|
 | G3-01 reconciliação | soma das `samples` do `fact_tag_hour` = linhas da silver com o instante do evento em D (`ts_utc`; `server_ts` com `clock_skew`), por ativo e tag, contadas pelo G3 diretamente na silver; e o `fact_tag_minute` soma o mesmo que o `fact_tag_hour` | — | qualquer diferença |
-| G3-02 buracos | cada ativo tem as 24 horas no `fact_asset_hour`, e cada tag no `fact_tag_hour` (uma hora sem dados aparece com cobertura 0, nunca falta a linha) | — | série sem as 24 horas |
+| G3-02 buracos | cada ativo tem as 24 horas no `fact_asset_hour`, e cada tag no `fact_tag_hour` (24 h) e no `fact_tag_minute` (1440 min) — uma hora sem dados aparece com cobertura 0, nunca falta a linha; um anti-join contra as séries do catálogo deteta tabela vazia ou série removida inteira, que o `GROUP BY` sozinho não via | — | série em falta ou sem as 24 horas (1440 minutos) |
 | G3-03 física | cada hora soma 3600 s (estados + sem dados; tempo planeado + paragens planeadas); energia, volume e contagens ≥ 0; nos KPIs: disponibilidade e cobertura em [0, 1], kWh/m³ em [0,05; 2], rendimento em ]0, 1], COP em ]0, 12] **(a calibrar)** | — | fora |
 | G3-04 cobertura | horas de D sem silver no `main` (recusadas pelo G2, ou que não correram) | qualquer | > 6 h **(a calibrar)** |
 | G3-05 volume | amostras do dia contra a média dos dias anteriores que estão no gold (até 7) | ±20 % | — (`info` sem histórico) |
 | G3-06 deriva | a mediana do dia (das médias horárias) de cada tag analógica contra as medianas diárias dos últimos 28 dias | fora de [mín − L, máx + L], com L = máx − mín (no mínimo 2 % da mediana típica ou 1 % do intervalo válido) — desde 05-12 (ADR-027 passo 9); antes PSI (ADR-025), que com a carga variável avisava quase todos os dias e não via um ×10 | — (`info` com menos de 7 dias de histórico) |
 | G3-07 estado desconhecido | um ativo com o dia inteiro "sem dados" no `fact_asset_hour` (nenhum segundo com estado), mas com leituras GOOD no `fact_tag_hour` — quase sempre falta o estado inicial (ADR-024) | qualquer | — |
+
+**NULL (aditamento de 2026-12-24, ADR-035):** G3-01 rejeita chaves/contagens NULL; G3-02 exige exatamente as 24 horas
+do dia (1440 minutos no `fact_tag_minute`), sem NULL, duplicados, horas externas ou timestamps desalinhados, e bloqueia
+séries do catálogo ausentes por inteiro (tabela vazia incluído); G3-03 rejeita NULL em colunas obrigatórias e em KPIs cuja base de
+cálculo existe — incluindo `mtbf_h`/`mttr_h` com `failures > 0` e `alarms_per_24h_run` com `run_s > 0` nos ativos que
+têm o sinal `alarm`. Não há G3-08 aditivo. Permanecem NULLs legítimos como alarmes sem o sinal, volume sem caudal,
+disponibilidade sem denominador, `mtbf_h`/`mttr_h` sem avarias, `alarms_per_24h_run` sem o sinal `alarm` ou sem
+`run_s > 0` e KPIs sem base de cálculo.
 
 O rendimento > 1 e o COP > 12 não estavam no ADR: são impossíveis fisicamente (um rendimento acima de 1 cria energia),
 por isso entraram no G3-03 como bloqueio. O PSI fica em aviso de propósito: com o simulador, uma deriva é muitas vezes

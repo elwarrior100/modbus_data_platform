@@ -17,24 +17,45 @@ BRONZE_SCHEMA = pa.schema([
 ])
 
 
+class DataError(ValueError):
+    """Os dados do spool não podem ser representados no contrato bronze.
+
+    É diferente de uma falha de infraestrutura: o writer pode quarentenar o lote e continuar,
+    sem esconder erros de rede, lakeFS ou Postgres.
+    """
+
+
 def load_nodes() -> dict[str, str]:
     return yaml.safe_load(resources.files("ingest").joinpath("nodes.yaml").read_text())["nodes"]
 
 
 def to_table(events: list[Event], batch_id: str) -> pa.Table:
-    return pa.table({
-        "event_id": [e.event_id for e in events], "source": [e.source for e in events],
-        "opcua_node_id": [e.opcua_node_id for e in events], "raw_value": [e.raw_value for e in events],
-        "opcua_status_code": [e.opcua_status_code for e in events],
-        "source_ts": [from_us(e.source_ts) for e in events], "server_ts": [from_us(e.server_ts) for e in events],
-        "ingest_ts": [from_us(e.ingest_ts) for e in events],
-        "schema_version": [SCHEMA_VERSION] * len(events), "batch_id": [batch_id] * len(events),
-    }, schema=BRONZE_SCHEMA)
+    try:
+        return pa.table({
+            "event_id": [e.event_id for e in events], "source": [e.source for e in events],
+            "opcua_node_id": [e.opcua_node_id for e in events], "raw_value": [e.raw_value for e in events],
+            "opcua_status_code": [e.opcua_status_code for e in events],
+            "source_ts": [from_us(e.source_ts) for e in events], "server_ts": [from_us(e.server_ts) for e in events],
+            "ingest_ts": [from_us(e.ingest_ts) for e in events],
+            "schema_version": [SCHEMA_VERSION] * len(events), "batch_id": [batch_id] * len(events),
+        }, schema=BRONZE_SCHEMA)
+    except (ValueError, TypeError, OverflowError) as error:
+        # Só erros determinísticos de dados/conversão. Na hierarquia real do pyarrow (26.0.1, verificada em
+        # 2026-12-24), ArrowInvalid é subclasse de ValueError e ArrowTypeError de TypeError — ficam abrangidos.
+        # ArrowCancelled, ArrowMemoryError, ArrowCapacityError e ArrowNotImplementedError NÃO são subclasses
+        # destas: propagam-se e o lote fica pending (cancelamento, memória/capacidade e falhas de
+        # infraestrutura não são dados inválidos; quarentená-los esconderia a falha e bloquearia o retry).
+        raise DataError(f"lote {batch_id}: dados incompatíveis com o esquema bronze: {error}") from error
 
 
 def partition_of(event: Event) -> tuple[str, str]:
-    moment = from_us(event.ingest_ts)
-    return moment.strftime("%Y-%m-%d"), moment.strftime("%H")
+    try:
+        moment = from_us(event.ingest_ts)
+        if moment is None:
+            raise ValueError("ingest_ts ausente")
+        return moment.strftime("%Y-%m-%d"), moment.strftime("%H")
+    except (ValueError, TypeError, OverflowError, AttributeError) as error:
+        raise DataError(f"amostra {event.event_id}: ingest_ts inválido: {error}") from error
 
 
 def path_for(prefix: str, dt: str, hour: str, batch_id: str) -> str:

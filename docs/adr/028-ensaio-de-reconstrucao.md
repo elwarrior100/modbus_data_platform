@@ -126,3 +126,11 @@ o resto soma ~15 min: os 30 min são plausíveis com imagens em cache ou rede fi
 - O passo manual que o ensaio encontrou fica resolvido: todas as Applications (e o modelo do ApplicationSet e as
   duas `root`) têm `syncPolicy.retry` com 15 tentativas e recuo de 30 s a 10 min (~2 h no total) — numa VM nova o
   Argo CD já não desiste enquanto as imagens e o webhook do External Secrets não chegam (validado no servidor local).
+
+## 10. Aditamento de endurecimento (2026-12-24, ADR-035)
+
+O `restore-mode.sh` passou a distinguir NotFound de `suspend` ausente/erro de API, incluir MLflow, backups e drill no
+inventário, bloquear Jobs ativos (inclusive Pending), usar patches idempotentes e falhar no `off` se o auto-sync não
+for reposto. O cost-guard **continua armado** como exceção de segurança: não escreve nos dados restaurados e não se
+desativa a proteção de custo; um SOFTSTOP interrompe graciosamente o restauro. Os testes offline estão em
+`platform/scripts/tests/restore-mode-test.sh`; não foi executado um novo restauro na Oracle neste aditamento.

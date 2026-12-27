@@ -118,7 +118,7 @@ CREATE OR REPLACE TRIGGER live_copy AFTER INSERT ON events FOR EACH ROW EXECUTE 
 CREATE TABLE IF NOT EXISTS {live}.g1_batches (
     validated_at TIMESTAMPTZ NOT NULL,
     batch_id TEXT NOT NULL,
-    status TEXT NOT NULL,                  -- pass (exported) | fail (rejected)
+    status TEXT NOT NULL,                  -- pass (exported) | fail (rejected/quarantined)
     rows INTEGER NOT NULL,
     detail TEXT);                          -- as primeiras violações, quando o G1 recusou
 SELECT {ts}.create_hypertable('{live}.g1_batches', {ts}.by_range('validated_at', INTERVAL '7 days'),
@@ -144,7 +144,7 @@ BEGIN
 END
 $fn$;
 CREATE OR REPLACE TRIGGER live_g1 AFTER UPDATE OF state ON batches FOR EACH ROW
-    WHEN (NEW.state IN ('exported', 'rejected') AND OLD.state IS DISTINCT FROM NEW.state)
+    WHEN (NEW.state IN ('exported', 'rejected', 'quarantined') AND OLD.state IS DISTINCT FROM NEW.state)
     EXECUTE FUNCTION live_g1();
 """
 

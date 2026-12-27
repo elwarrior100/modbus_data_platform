@@ -18,7 +18,7 @@ from silver.catalog import load_catalog
 from silver.g2 import Finding
 from silver.transform import _lit
 
-from .build import GOLD_VERSION, gold_path
+from .build import ASSETS, GOLD_VERSION, gold_path
 
 UTC = timezone.utc
 # limiares (a calibrar, como os do G2)
@@ -101,7 +101,34 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
     report = Report(day.isoformat(), rows)
     f = report.findings
 
+    def null_check(rule: str, table: str, where: str, label: str) -> None:
+        """Regista NULLs proibidos sem transformar NULLs legítimos em erros.
+
+        As condições são explícitas por coluna: uma comparação SQL com NULL devolve UNKNOWN e,
+        sem esta verificação, a linha poderia escapar ao gate.
+        """
+        count = one(f"SELECT count(*) FROM {table} WHERE {where}")
+        if count:
+            f.append(Finding(rule, "blocker", count, 0, f"{table}: {count} linhas com {label}"))
+
+    catalog = load_catalog()
+    def asset_in(assets) -> str:
+        values = ", ".join(_lit(a) for a in sorted(assets))
+        return f"asset_id IN ({values})" if values else "FALSE"
+
+    alarm_asset = asset_in({t.asset for t in catalog if t.tag == "alarm"})
+    flow_asset = asset_in({a for a, m in ASSETS.items() if m.flow_tag})
+    efficiency_asset = asset_in({a for a, m in ASSETS.items() if m.asset_type in ("pump", "motor")})
+    cop_asset = asset_in({a for a, m in ASSETS.items() if m.asset_type == "chiller"})
+
     # G3-01 reconciliação: amostras no gold = linhas da silver, por ativo e tag (e o minuto bate com a hora)
+    for table, time_column in (("fact_tag_hour", "hour_utc"), ("fact_tag_minute", "minute_utc")):
+        extra = "OR minutes_with_data IS NULL" if table == "fact_tag_hour" else ""
+        null_check("G3-01", table,
+                   f"asset_id IS NULL OR tag_name IS NULL OR {time_column} IS NULL OR samples IS NULL "
+                   f"OR good_samples IS NULL OR seconds_with_data IS NULL {extra} "
+                   "OR (samples > 0 AND good_ratio IS NULL)",
+                   "NULL em chaves, contagens ou good_ratio obrigatório")
     diff = con.execute("""
         WITH g AS (SELECT asset_id, tag_name, sum(samples) AS n FROM fact_tag_hour GROUP BY ALL),
              s AS (SELECT asset_id, tag_name, count(*) AS n FROM silver_day GROUP BY ALL)
@@ -113,17 +140,61 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
         f.append(Finding("G3-01", "blocker", len(diff), 0, f"{len(diff)} tags com amostras diferentes da silver "
                                                          f"(ex.: {a}.{t}: gold {g}, silver {s})"))
     minute, hour = one("SELECT sum(samples) FROM fact_tag_minute"), one("SELECT sum(samples) FROM fact_tag_hour")
-    if minute != hour:
+    if minute != hour or (minute is None) != (hour is None):
+        # sum() is NULL on an empty table (other rules cover that case); a real NULL cell is caught by null_check.
         f.append(Finding("G3-01", "blocker", minute or 0, hour or 0, f"fact_tag_minute soma {minute} amostras e fact_tag_hour {hour}"))
 
-    # G3-02 buracos: 24 horas por ativo e por tag (uma hora sem dados aparece com cobertura 0, nunca falta a linha)
-    for table, keys in (("fact_asset_hour", "asset_id"), ("fact_tag_hour", "asset_id, tag_name")):
-        bad = con.execute(f"""SELECT {keys}, count(DISTINCT hour_utc) AS n FROM {table} GROUP BY ALL
-                              HAVING n <> 24 OR min(hour_utc) <> TIMESTAMPTZ '{t0.isoformat()}'""").fetchall()
+    # G3-02 buracos: a grelha completa do dia em cada série (uma hora sem dados aparece com cobertura 0, nunca
+    # falta a linha). O build gera a grelha para TODO o catálogo — 24 horas por ativo no fact_asset_hour e por
+    # tag no fact_tag_hour, 1440 minutos por tag no fact_tag_minute (build.py, passos 3, 6 e 7) —, por isso há
+    # duas verificações por tabela: um anti-join contra as séries esperadas do catálogo (sem ele, uma tabela
+    # vazia ou uma série removida inteira não gerava grupo nenhum no GROUP BY e passava despercebida) e a
+    # validação da grelha de cada série presente (NULL, duplicados, instantes fora do dia ou desalinhados).
+    con.execute("CREATE VIEW expected_asset AS SELECT * FROM (VALUES "
+                + ", ".join(f"({_lit(a)})" for a in sorted({t.asset for t in catalog})) + ") AS v(asset_id)")
+    con.execute("CREATE VIEW expected_tag AS SELECT * FROM (VALUES "
+                + ", ".join(f"({_lit(a)}, {_lit(t)})" for a, t in sorted({(t.asset, t.tag) for t in catalog}))
+                + ") AS v(asset_id, tag_name)")
+    for table, view, keys, column, last, per_series, unit in (
+            ("fact_asset_hour", "expected_asset", ("asset_id",), "hour_utc",
+             t0 + timedelta(hours=23), 24, "horas"),
+            ("fact_tag_hour", "expected_tag", ("asset_id", "tag_name"), "hour_utc",
+             t0 + timedelta(hours=23), 24, "horas"),
+            ("fact_tag_minute", "expected_tag", ("asset_id", "tag_name"), "minute_utc",
+             t0 + timedelta(minutes=1439), 1440, "minutos")):
+        on = " AND ".join(f"t.{k} = e.{k}" for k in keys)
+        absent = con.execute(f"""SELECT {", ".join(f"e.{k}" for k in keys)} FROM {view} e
+                                 WHERE NOT EXISTS (SELECT 1 FROM {table} t WHERE {on})""").fetchall()
+        if absent:
+            f.append(Finding("G3-02", "blocker", len(absent), 0,
+                             f"{table}: {len(absent)} séries do catálogo sem uma única linha (ex.: {absent[0]})"))
+        grain = "hour" if column == "hour_utc" else "minute"
+        bad = con.execute(f"""
+            SELECT {", ".join(keys)}, count(*) AS n_rows, count(DISTINCT {column}) AS n
+            FROM {table} GROUP BY ALL
+            HAVING n_rows <> {per_series} OR n <> {per_series} OR count({column}) <> n_rows
+                OR min({column}) IS DISTINCT FROM TIMESTAMPTZ '{t0.isoformat()}'
+                OR max({column}) IS DISTINCT FROM TIMESTAMPTZ '{last.isoformat()}'
+                OR count(*) FILTER (WHERE {column} IS NULL
+                    OR {column} < TIMESTAMPTZ '{t0.isoformat()}'
+                    OR {column} >= TIMESTAMPTZ '{(t0 + timedelta(days=1)).isoformat()}'
+                    OR {column} <> date_trunc('{grain}', {column})) > 0
+                OR count(*) FILTER (WHERE {" OR ".join(f"{k} IS NULL" for k in keys)}) > 0
+        """).fetchall()
         if bad:
-            f.append(Finding("G3-02", "blocker", len(bad), 0, f"{table}: {len(bad)} séries sem as 24 horas (ex.: {bad[0]})"))
+            f.append(Finding("G3-02", "blocker", len(bad), 0,
+                             f"{table}: {len(bad)} séries com grelha inválida; esperadas {per_series} {unit} "
+                             f"distintas de {day} (ex.: {bad[0]})"))
 
     # G3-03 física: segundos, disponibilidade, energia, volume e KPIs dentro do possível
+    null_check("G3-03", "fact_asset_hour", f"""
+        asset_id IS NULL OR hour_utc IS NULL OR run_s IS NULL OR starting_s IS NULL OR stopped_s IS NULL
+        OR fault_s IS NULL OR maintenance_s IS NULL OR no_data_s IS NULL OR planned_stop_s IS NULL
+        OR planned_s IS NULL OR planned_with_data_s IS NULL OR run_planned_s IS NULL OR failures IS NULL
+        OR energy_kwh IS NULL OR energy_s IS NULL OR useful_kwh IS NULL OR useful_basis_kwh IS NULL
+        OR ({flow_asset} AND (volume_m3 IS NULL OR volume_s IS NULL))
+        OR ({alarm_asset} AND alarms IS NULL)
+    """, "NULL em colunas obrigatórias (volume só é obrigatório onde existe caudal; alarmes só onde existe o sinal)")
     seconds = one("""SELECT count(*) FROM fact_asset_hour WHERE run_s + starting_s + stopped_s + fault_s + maintenance_s
                      + no_data_s <> 3600 OR planned_s + planned_stop_s <> 3600 OR planned_with_data_s > planned_s
                      OR run_planned_s > planned_with_data_s""")
@@ -135,6 +206,24 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
         f.append(Finding("G3-03", "blocker", negative, 0, f"{negative} horas com energia, volume ou contagens negativas"))
     lo, hi = KWH_PER_M3
     for table in ("kpi_asset_shift", "kpi_asset_day"):
+        null_check("G3-03", table, f"""
+            asset_id IS NULL OR production_date IS NULL OR start_utc IS NULL OR end_utc IS NULL
+            OR hours IS NULL OR complete IS NULL
+            OR (hours > 0 AND (run_s IS NULL OR fault_s IS NULL OR no_data_s IS NULL
+                OR planned_stop_s IS NULL OR planned_with_data_s IS NULL OR run_planned_s IS NULL
+                OR failures IS NULL OR energy_kwh IS NULL OR energy_s IS NULL
+                OR useful_kwh IS NULL OR useful_basis_kwh IS NULL OR coverage IS NULL))
+            OR (planned_with_data_s > 0 AND availability IS NULL)
+            OR (hours > 0 AND {flow_asset} AND volume_m3 IS NULL)
+            OR (hours > 0 AND {alarm_asset} AND alarms IS NULL)
+            -- build.py passo 9: mtbf_h/mttr_h só existem com failures > 0 e alarms_per_24h_run só com run_s > 0;
+            -- sem o sinal alarm (alarms NULL) o alarms_per_24h_run fica NULL legítimo, daí a condição por ativo
+            OR (failures > 0 AND (mtbf_h IS NULL OR mttr_h IS NULL))
+            OR (run_s > 0 AND {alarm_asset} AND alarms_per_24h_run IS NULL)
+            OR (volume_m3 > 0 AND energy_s > 0 AND kwh_per_m3 IS NULL)
+            OR ({efficiency_asset} AND useful_basis_kwh > 0 AND efficiency IS NULL)
+            OR ({cop_asset} AND useful_basis_kwh > 0 AND cop IS NULL)
+        """, "NULL obrigatório ou condicional; NULLs sem base de cálculo continuam permitidos")
         for asset, value, detail in con.execute(f"""
                 SELECT asset_id, availability, 'disponibilidade fora de [0, 1]' FROM {table} WHERE availability NOT BETWEEN 0 AND 1
                 UNION ALL SELECT asset_id, coverage, 'cobertura fora de [0, 1]' FROM {table} WHERE coverage NOT BETWEEN 0 AND 1
@@ -203,7 +292,7 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
                          WHERE t.mean_value IS NOT NULL AND t.tag_name NOT IN {skip} GROUP BY ALL)
             SELECT c.asset_id, c.tag_name, c.m, e.lo, e.hi, e.mid, coalesce(e.n, 0) FROM cur c
             LEFT JOIN env e USING (asset_id, tag_name) WHERE c.n >= {MIN_HOURS} ORDER BY 1, 2""").fetchall()
-        spans = {(t.asset, t.tag): t.eu_max - t.eu_min for t in load_catalog() if t.eu_min is not None and t.eu_max is not None}
+        spans = {(t.asset, t.tag): t.eu_max - t.eu_min for t in catalog if t.eu_min is not None and t.eu_max is not None}
         unchecked = []
         for asset, tag, m, lo, hi, mid, n in found:
             if n < MIN_HISTORY_DAYS:                     # uma tag nova, ou um ativo que pouco funcionou: sem referência
@@ -218,9 +307,8 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
         if unchecked:
             f.append(Finding("G3-06", "info", len(unchecked), MIN_HISTORY_DAYS,
                              f"sem {MIN_HISTORY_DAYS} dias de referência (não verificadas): {', '.join(unchecked[:6])}"))
-    # NOTE (2026-12-23): G3-08 (deteção de NULLs) foi tentado como finding aditivo e revertido.
-    # Os testes verificam listas EXATAS de finding IDs — adicionar qualquer finding quebra-os.
-    # O problema real (NULL avolia a UNKNOWN em comparações SQL) fica documentado como trabalho
-    # futuro: precisa de análise coluna a coluna E atualização coordenada dos testes.
+    # NULLs são verificados nas regras G3-01/G3-02/G3-03 acima, com condições por coluna.
+    # Não existe um G3-08 aditivo: os consumidores e os testes das atestações mantêm o contrato
+    # de IDs existente, e os NULLs legitimamente sem base de cálculo não são tratados como erro.
     con.close()
     return report

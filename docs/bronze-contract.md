@@ -57,13 +57,22 @@ Um lote fica **congelado** no spool no momento em que é formado (um `batch_id` 
 conjunto de amostras). É isto que torna a escrita repetível: reiniciar nunca reagrupa
 amostras. O `batch_id` é o hash das `event_id` do lote.
 
-Um lote tem só **três estados** no spool:
+Um lote tem **quatro estados** no spool:
 
 | Estado | Significa |
 |---|---|
 | `pending` | congelado, ainda por escrever (ou a meio de ser escrito) |
 | `exported` | já está no `main` do lakeFS; estado final |
 | `rejected` | o G1 recusou-o; o branch ficou por juntar; estado final |
+| `quarantined` | a conversão determinística dos dados para o contrato falhou; o branch ficou com `data_error.json`; estado final |
+
+`rejected` e `quarantined` não são sinónimos: o primeiro é uma decisão do G1, o segundo uma incompatibilidade de
+conversão (por exemplo, `status_code=-1` num `uint32`). Só a quarentena permite ao writer seguir imediatamente para
+os lotes seguintes. Erros de Postgres, lakeFS ou rede nunca são convertidos em quarentena: propagam-se e o lote
+continua `pending` para retry. O mesmo vale para as exceções de infraestrutura do Arrow (`ArrowCancelled`,
+`ArrowMemoryError`, `ArrowCapacityError`, `ArrowNotImplementedError`): só erros determinísticos de dados/conversão
+(`ValueError`/`TypeError`/`OverflowError`, onde se incluem `ArrowInvalid` e `ArrowTypeError`) viram `DataError`.
+Ambos os estados terminais aparecem como `fail` em `live.g1_batches`.
 
 Para o levar de `pending` a `exported`, o writer executa estes passos, **todos idempotentes**
 (repetir dá o mesmo):

@@ -96,6 +96,60 @@ def test_a_rejected_batch_does_not_block_the_good_ones_after_it(dsn):
     assert len(lake_event_ids(lake)) == 10
 
 
+def test_a_deterministic_data_error_quarantines_only_its_batch(dsn):
+    spool, lake = fresh(dsn, n=9)
+    spool.add([sample(500, status=-1)])                       # 9 boas + 1 inválida = primeiro lote de 10
+    spool.add([sample(i) for i in range(1000, 1010)])          # lote válido seguinte
+    done = writer(spool, lake).run_once()
+    assert [state for _, state in done] == ["quarantined", "exported"]
+    bad_id, good_id = done[0][0], done[1][0]
+    assert spool.batch(bad_id).state == "quarantined"
+    assert spool.batch(good_id).state == "exported"
+    assert len(lake_event_ids(lake)) == 10                     # só o lote válido chegou ao main
+    branch = f"etl-{bad_id}"
+    assert any(p.endswith("data_error.json") for p in lake.branches[branch]["committed"])
+    assert ("delete_branch", branch) not in lake.calls
+    detail = spool.db.execute("SELECT detail FROM batches WHERE batch_id = %s", (bad_id,)).fetchone()[0]
+    assert "dados incompatíveis com o esquema bronze" in detail
+    # A quarentena é terminal: uma nova passagem não volta a processar nem a bloquear o lote.
+    assert writer(spool, lake).run_once() == []
+
+
+def test_infrastructure_errors_are_not_converted_to_quarantine(dsn, monkeypatch):
+    spool, lake = fresh(dsn, n=10)
+    def fail(*args, **kwargs):
+        raise RuntimeError("lakeFS unavailable")
+    monkeypatch.setattr(lake, "upload", fail)
+    with pytest.raises(RuntimeError, match="lakeFS unavailable"):
+        writer(spool, lake).run_once()
+    assert spool.counts()["batches"] == {"pending": 1}
+
+
+@pytest.mark.parametrize("error", [
+    pa.ArrowCancelled("cancelado"),
+    pa.ArrowMemoryError("sem memória"),
+    pa.ArrowCapacityError("capacidade excedida"),
+    pa.ArrowNotImplementedError("não implementado"),
+], ids=lambda e: type(e).__name__)
+def test_arrow_cancellation_memory_and_capacity_errors_propagate_and_leave_the_batch_pending(dsn, monkeypatch, error):
+    """ADR-035: só erros determinísticos de dados viram DataError/quarentena. ArrowCancelled, ArrowMemoryError,
+    ArrowCapacityError e ArrowNotImplementedError não são ValueError/TypeError/OverflowError (hierarquia do
+    pyarrow verificada): propagam-se e o lote fica pending, em vez de ser quarentenado como "dados inválidos"."""
+    spool, lake = fresh(dsn, n=10)
+    spool.add([sample(i) for i in range(1000, 1010)])          # o lote válido seguinte
+    def fail(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(pa, "table", fail)                      # a falha injetada em pa.table, como na revisão
+    with pytest.raises(type(error)):
+        writer(spool, lake).run_once()
+    assert spool.counts()["batches"] == {"pending": 1}           # não quarentenado: fica pending para retry
+    assert lake_event_ids(lake) == []                            # nada chegou ao main
+    assert not any(p.endswith("data_error.json") for b in lake.branches.values() for p in b["committed"])
+    monkeypatch.undo()                                           # sem a falha, o lote pendente retoma e exporta
+    assert [state for _, state in writer(spool, lake).run_once()] == ["exported", "exported"]
+    assert len(lake_event_ids(lake)) == 20
+
+
 def test_uncommitted_files_never_reach_main(tmp_path):
     """A garantia do lakeFS de que o writer depende: o que está só no staging não se junta."""
     lake = FakeLake()

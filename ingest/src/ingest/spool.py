@@ -6,7 +6,7 @@ import psycopg
 
 from .envelope import Event, make_batch_id
 
-TERMINAL = ("exported", "rejected")
+TERMINAL = ("exported", "rejected", "quarantined")
 COLUMNS = "event_id, source, opcua_node_id, raw_value, opcua_status_code, source_ts, server_ts, ingest_ts"
 
 SCHEMA = """

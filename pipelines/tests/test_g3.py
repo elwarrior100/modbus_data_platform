@@ -69,6 +69,156 @@ def test_g3_03_physics(sunday, table, select):
     assert ids(g3.evaluate(SUNDAY, tampered(result, tmp, table, select), silver, silver_hours=ALL_HOURS), "blocker") == ["G3-03"]
 
 
+@pytest.mark.parametrize("table,column,rule", [
+    ("fact_tag_hour", "samples", "G3-01"),
+    ("fact_asset_hour", "run_s", "G3-03"),
+    ("fact_asset_hour", "energy_kwh", "G3-03"),
+    ("fact_asset_hour", "useful_basis_kwh", "G3-03"),
+    ("kpi_asset_shift", "coverage", "G3-03"),
+    ("kpi_asset_shift", "availability", "G3-03"),
+    ("kpi_asset_day", "energy_kwh", "G3-03"),
+    ("kpi_asset_day", "failures", "G3-03"),
+    ("kpi_asset_day", "useful_basis_kwh", "G3-03"),
+])
+def test_g3_required_nulls_are_blockers(sunday, table, column, rule):
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, table, f"SELECT * REPLACE (NULL AS {column}) FROM T")
+    report = g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS)
+    assert rule in ids(report, "blocker"), (table, column, report.summary)
+
+
+def test_g3_legitimate_nulls_are_not_blockers(sunday):
+    result, silver, tmp = sunday
+    asset_files = tampered(result, tmp, "fact_asset_hour", """
+        SELECT * REPLACE (
+            CASE WHEN asset_id = 'CHILLER-01' THEN NULL ELSE alarms END AS alarms,
+            CASE WHEN asset_id <> 'PUMP-01' THEN NULL ELSE volume_m3 END AS volume_m3,
+            CASE WHEN asset_id <> 'PUMP-01' THEN NULL ELSE volume_s END AS volume_s
+        ) FROM T
+    """)
+    assert "G3-03" not in ids(g3.evaluate(SUNDAY, asset_files, silver, silver_hours=ALL_HOURS), "blocker")
+    kpi_files = tampered(result, tmp, "kpi_asset_shift", """
+        SELECT * REPLACE (
+            CASE WHEN planned_with_data_s = 0 THEN NULL ELSE availability END AS availability,
+            CASE WHEN volume_m3 > 0 AND energy_s > 0 THEN kwh_per_m3 ELSE NULL END AS kwh_per_m3,
+            CASE WHEN useful_basis_kwh > 0 THEN efficiency ELSE NULL END AS efficiency,
+            CASE WHEN useful_basis_kwh > 0 THEN cop ELSE NULL END AS cop
+        ) FROM T
+    """)
+    assert "G3-03" not in ids(g3.evaluate(SUNDAY, kpi_files, silver, silver_hours=ALL_HOURS), "blocker")
+
+
+def test_g3_conditional_kpi_null_with_a_calculation_base_is_a_blocker(sunday):
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, "kpi_asset_day", """
+        SELECT * REPLACE (CASE WHEN volume_m3 > 0 AND energy_s > 0 THEN NULL ELSE kwh_per_m3 END AS kwh_per_m3) FROM T
+    """)
+    assert "G3-03" in ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker")
+
+
+@pytest.mark.parametrize("table", ["kpi_asset_shift", "kpi_asset_day"])
+@pytest.mark.parametrize("column", ["mtbf_h", "mttr_h"])
+def test_g3_03_mtbf_mttr_null_with_failures_is_a_blocker(sunday, table, column):
+    """build.py passo 9: com failures > 0 o mtbf_h/mttr_h têm base de cálculo e têm de existir; um NULL aí é
+    adulteração (antes o G3-03 não olhava para estas colunas e a adulteração passava)."""
+    result, silver, tmp = sunday
+    src = result.files[gold_path(table, SUNDAY)]
+    n = duckdb.connect().execute(f"SELECT count(*) FROM read_parquet('{src}') WHERE failures > 0").fetchone()[0]
+    assert n > 0                       # pré-condição: sem linhas com failures > 0 o teste passa por vazio
+    files = tampered(result, tmp, table,
+                     f"SELECT * REPLACE (CASE WHEN failures > 0 THEN NULL ELSE {column} END AS {column}) FROM T")
+    assert "G3-03" in ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker")
+
+
+@pytest.mark.parametrize("table", ["kpi_asset_shift", "kpi_asset_day"])
+def test_g3_03_alarms_per_24h_null_with_run_and_alarm_signal_is_a_blocker(sunday, table):
+    """Com run_s > 0 num ativo COM o sinal alarm (PUMP-01, MOTOR-01), o alarms_per_24h_run tem base de cálculo."""
+    result, silver, tmp = sunday
+    src = result.files[gold_path(table, SUNDAY)]
+    n = duckdb.connect().execute(f"""SELECT count(*) FROM read_parquet('{src}')
+                                     WHERE run_s > 0 AND asset_id IN ('PUMP-01', 'MOTOR-01')
+                                       AND alarms_per_24h_run IS NOT NULL""").fetchone()[0]
+    assert n > 0                       # pré-condição: sem base de cálculo o teste passa por vazio
+    files = tampered(result, tmp, table, """
+        SELECT * REPLACE (CASE WHEN run_s > 0 AND asset_id IN ('PUMP-01', 'MOTOR-01')
+                               THEN NULL ELSE alarms_per_24h_run END AS alarms_per_24h_run) FROM T
+    """)
+    assert "G3-03" in ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker")
+
+
+@pytest.mark.parametrize("table", ["kpi_asset_shift", "kpi_asset_day"])
+def test_g3_03_conditional_kpi_nulls_without_calculation_base_are_legitimate(sunday, table):
+    """Os NULLs legítimos continuam permitidos: mtbf_h/mttr_h com failures = 0 (sem avarias não há MTBF) e
+    alarms_per_24h_run no CHILLER-01, que não tem o sinal alarm (alarms NULL → sem base, mesmo com run_s > 0)."""
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, table, """
+        SELECT * REPLACE (
+            CASE WHEN failures = 0 THEN NULL ELSE mtbf_h END AS mtbf_h,
+            CASE WHEN failures = 0 THEN NULL ELSE mttr_h END AS mttr_h,
+            CASE WHEN asset_id = 'CHILLER-01' THEN NULL ELSE alarms_per_24h_run END AS alarms_per_24h_run
+        ) FROM T
+    """)
+    assert "G3-03" not in ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker")
+
+
+def test_g3_02_rejects_duplicate_outside_and_null_hours(sunday):
+    result, silver, tmp = sunday
+    duplicate = tampered(result, tmp, "fact_asset_hour", "SELECT * FROM T UNION ALL (SELECT * FROM T LIMIT 1)")
+    assert "G3-02" in ids(g3.evaluate(SUNDAY, duplicate, silver, silver_hours=ALL_HOURS), "blocker")
+    outside = tampered(result, tmp, "fact_asset_hour", """
+        SELECT * REPLACE (CASE WHEN asset_id = 'MOTOR-01' AND hour(hour_utc) = 7
+                               THEN hour_utc + INTERVAL 1 DAY ELSE hour_utc END AS hour_utc) FROM T
+    """)
+    assert "G3-02" in ids(g3.evaluate(SUNDAY, outside, silver, silver_hours=ALL_HOURS), "blocker")
+    misaligned = tampered(result, tmp, "fact_asset_hour", """
+        SELECT * REPLACE (CASE WHEN asset_id = 'MOTOR-01' AND hour(hour_utc) = 7
+                               THEN hour_utc + INTERVAL 30 MINUTE ELSE hour_utc END AS hour_utc) FROM T
+    """)
+    assert "G3-02" in ids(g3.evaluate(SUNDAY, misaligned, silver, silver_hours=ALL_HOURS), "blocker")
+    null_hour = tampered(result, tmp, "fact_asset_hour", """
+        SELECT * REPLACE (CASE WHEN asset_id = 'MOTOR-01' AND hour(hour_utc) = 7
+                               THEN NULL ELSE hour_utc END AS hour_utc) FROM T
+    """)
+    assert "G3-02" in ids(g3.evaluate(SUNDAY, null_hour, silver, silver_hours=ALL_HOURS), "blocker")
+
+
+def test_g3_empty_tag_tables_are_not_mistaken_for_a_null_cell(sunday):
+    result, _, tmp = sunday
+    # tampered() starts from result.files each time; replace both inputs explicitly for this edge case.
+    files = dict(result.files)
+    for table in ("fact_tag_minute", "fact_tag_hour"):
+        changed = tampered(result, tmp, table, "SELECT * FROM T WHERE false")
+        files[gold_path(table, SUNDAY)] = changed[gold_path(table, SUNDAY)]
+    report = g3.evaluate(SUNDAY, files, [], silver_hours=ALL_HOURS)
+    # sum() de uma tabela vazia é NULL, não uma célula NULL: o G3-01 não dispara (uma célula NULL disparava)
+    assert "G3-01" not in ids(report, "blocker")
+    # mas as séries esperadas do catálogo desapareceram todas: o anti-join do G3-02 tem de bloquear
+    assert "G3-02" in ids(report, "blocker")
+
+
+def test_g3_02_an_empty_fact_asset_hour_is_a_blocker(sunday):
+    """Tabela vazia: sem o anti-join contra o catálogo, o GROUP BY não gerava grupo nenhum e o dia passava."""
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, "fact_asset_hour", "SELECT * FROM T WHERE false")
+    assert ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker") == ["G3-02"]
+
+
+def test_g3_02_an_asset_without_any_of_the_24_hours_is_a_blocker(sunday):
+    """Remover as 24 linhas inteiras de um ativo também não gerava grupo no GROUP BY: só o anti-join deteta."""
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, "fact_asset_hour", "SELECT * FROM T WHERE asset_id <> 'MOTOR-01'")
+    assert ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker") == ["G3-02"]
+
+
+@pytest.mark.parametrize("table", ["fact_tag_hour", "fact_tag_minute"])
+def test_g3_02_a_tag_series_without_any_row_is_a_blocker(sunday, table):
+    """O mesmo para uma série (ativo, tag) removida inteira — no fact_tag_minute o G3-02 também se aplica
+    (1440 minutos por tag); o G3-01 dispara em simultâneo porque as somas deixam de bater, e bem."""
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, table, "SELECT * FROM T WHERE NOT (asset_id = 'PUMP-01' AND tag_name = 'power_kw')")
+    assert "G3-02" in ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker")
+
+
 def test_g3_04_hours_refused_by_g2_warn_and_more_than_six_block(sunday):
     result, silver, _ = sunday
     few = g3.evaluate(SUNDAY, result.files, silver, silver_hours=ALL_HOURS - {10, 11})

@@ -38,4 +38,5 @@ dos ficheiros; ao criar ou mudar o estado de um ADR, atualizar esta tabela.
 | [030](030-identidades-no-lakefs.md) | Identidades no lakeFS e o que os hooks podem garantir | aceite (A: deteção diária, `audit_main`) |
 | [031](031-bronze-atrasado.md) | bronze atrasado: a silver refaz sozinha as horas das últimas 48 h; o gold publicado não muda | aceite (G1: o gold publicado não muda) |
 | [032](032-estado-em-cada-hora.md) | O estado de cada ativo em cada hora: snapshot das flags no collector de 5 em 5 min | aceite (17-12) |
-| [034](034-riscos-seguranca-aceites.md) | Riscos de segurança aceiteitos: identidade por VM, lakeFS admin único, credenciais partilhadas | aceite (23-12) |
+| [034](034-riscos-seguranca-aceites.md) | Riscos de segurança aceites: identidade por VM, lakeFS admin único, credenciais partilhadas e S7 | aceite (23-12; S7 documentado em 24-12) |
+| [035](035-quarentena-e-operacoes-destrutivas.md) | Quarentena de dados inválidos, NULL no G3, restauro/rotação/prune fail-closed e isolamento S5 | proposto (24-12), código local por rever |

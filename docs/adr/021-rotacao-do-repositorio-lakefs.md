@@ -170,10 +170,15 @@ Tudo é ensaio por omissão; `--apply` faz. Subcomandos: `rotate <antigo> <novo>
   repositório `rotated_to`, `rotated_at`, `delete_not_before` (+30 dias). O lakeFS 1.86 não deixa marcar um
   repositório existente como `read_only`; a proteção `*` faz o mesmo para escritas.
 - **Pausa:** como o `restore-mode.sh` (Argo CD sem auto-sync, writer e scheduler a 0), mas o lakeFS fica no ar. O
-  collector continua a encher o spool: nada se perde.
-- **`delete-old`:** recusa antes de `delete_not_before`, se o `lake.env` não nomear o repositório para onde rodou, sem
-  25 releases e `LATEST_STABLE` no novo, sem um ensaio de restauro do novo com sucesso (Oracle), se a reconciliação
-  falhar, ou se outro repositório usar o mesmo bucket; depois pede o nome **escrito à mão** e apaga repositório e bucket.
+  collector continua a encher o spool: nada se perde. GC, backups, retention e drill são suspensos; pods Pending e
+  Jobs ativos bloqueiam a pausa, e erros de API não são mascarados (aditamento de 2026-12-24, ADR-035).
+- **`delete-old`:** recusa antes de `delete_not_before`, se **qualquer** ConfigMap `lake-repository` existente não
+  nomear o repositório para onde rodou, sem 25 releases e `LATEST_STABLE` no novo, sem um ensaio de restauro do novo
+  com sucesso (Oracle), se a reconciliação falhar, ou se outro repositório usar o mesmo bucket; depois pede o nome
+  **escrito à mão** e apaga repositório e bucket.
+- **Prune da cópia Object Storage:** `--retired` e a limpeza legacy exigem `--new-copy`, `--repository` e
+  `--drill-job`; a prova valida full + todos os bundles do catálogo mais recente e um drill posterior com `OK` no
+  repositório indicado. A idade de 7 dias, isoladamente, nunca é prova suficiente (ADR-035).
 - **Repetível:** se um `--apply` parar a meio, correr o mesmo comando continua (o seed reconhece-se pelo commit).
 
 ## 8. Ensaio no local (2026-12-09/10)

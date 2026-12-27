@@ -184,6 +184,16 @@ def test_the_keeper_installs_when_the_extension_arrives_later(new_dsn, monkeypat
     assert not t.is_alive()
 
 
+def test_a_quarantined_batch_is_visible_as_a_failed_g1_batch(live):
+    spool, dsn, name = live
+    spool.add([sample(20)])
+    batch = spool.assign_batch(1, 0, NOW + 10 * SEC)
+    spool.set_state(batch.batch_id, "quarantined", "dados inválidos")
+    with psycopg.connect(dsn) as db:
+        got = db.execute(f"SELECT batch_id, status, rows, detail FROM {name}.g1_batches").fetchall()
+    assert got == [(batch.batch_id, "fail", batch.rows, "dados inválidos")]
+
+
 def test_ensure_without_a_database_does_not_raise():
     assert ensure("postgresql://ninguem@127.0.0.1:1/nada?connect_timeout=1") is False
 

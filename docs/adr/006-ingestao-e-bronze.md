@@ -20,9 +20,12 @@ mesmo se o collector ou o writer morrerem a meio. O contrato está em
 ## Consequências
 - Garantia: **pelo menos uma vez entre fases, mas com identidade estável**, o que na prática
   dá "exatamente uma vez" no bronze (o `event_id` é único).
-- O G1 rejeita lotes inteiros (um `blocker` bloqueia o merge). Não há quarentena por linha.
+- O G1 rejeita lotes inteiros (um `blocker` bloqueia o merge). Não há quarentena por linha. Desde o aditamento de
+  2026-12-24 (ADR-035), uma falha determinística de conversão tem `quarantined`, estado terminal separado de `rejected`.
 - Falha depois do merge e antes de marcar `exported`: o lote continua `pending`, refaz-se, e todos os passos são "já feitos".
-- O lote só tem três estados (`pending`, `exported`, `rejected`); os passos intermédios não se gravam (simplificação de 2026-11-07: eram informativos e cada um custava um fsync).
+- O lote tem quatro estados (`pending`, `exported`, `rejected`, `quarantined`); os passos intermédios não se gravam
+  (simplificação de 2026-11-07: eram informativos e cada um custava um fsync). Erros de infraestrutura nunca são
+  convertidos em quarentena.
 - O `main` do lakeFS recebe um merge por lote. Com lotes de ~60 s são ~1 440 por dia; a
   limpeza de branches antigos entra na Fase 4 (política de retenção).
 - O caminho em tempo real para o Timescale (dashboards) fica como passo seguinte desta fase.
