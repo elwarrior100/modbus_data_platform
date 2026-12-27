@@ -518,3 +518,9 @@ código e explica-o; ver CLAUDE.md.)*
     namespace do node-exporter (S5). **A seguir:** rotação do lakeFS a 1-1-2027; fecho da validação do ML ~05-01-2027
     com runbook em `docs/fecho-validacao-ml-2027-01.md` (o `seal` corre na Oracle, por ti); `delete-old` ~31-01-2027;
     `SILVER_APPLY` ~23-02-2027.
+45. ✅ (2026-12-27) **Decisão de sequência: rotação de 1-1-2027 com os scripts atuais; promoção do ADR-035 depois** —
+    decidida com o Stéphane. A rotação do repositório lakeFS a 1-1-2027 corre como planeado e ensaiado (scripts atuais,
+    ADR-021); promover os scripts endurecido do ADR-035 (restauro/rotação/prune fail-closed) a 5 dias de uma operação
+    agendada, sem ensaio, era o risco a evitar. O ensaio no Lima e a promoção do ADR-035 ficam para **depois** da
+    rotação (checklist em `docs/ensaio-lima-promocao-adr-035.md`, cabeçalho atualizado; PLAN §13 atualizado).
+    Push do `53ea809` (diário e runbooks) feito neste mesmo dia: `0bfc7f8..53ea809`.

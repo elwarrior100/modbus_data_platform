@@ -1,6 +1,8 @@
 # Ensaio no Lima — promoção do ADR-035
 
-Preparado a 2026-12-27 · Liga a: ADR-035, PLAN §13, diario.md entrada 44 · **Estado: por executar** (antes da promoção à Oracle; ideale antes da rotação de 1-1-2027)
+Preparado a 2026-12-27 · Liga a: ADR-035, PLAN §13, diario.md entradas 44 e 45 · **Estado: por executar — por decisão de
+27-12 (diario entrada 45), o ensaio e a promoção acontecem DEPOIS da rotação de 1-1-2027**, que corre com os scripts
+atuais já ensaiados (não se promovem scripts endurecido a 5 dias de uma operação agendada sem ensaio)
 
 ## Âmbito: o que está em cada repositório (verificado a 27-12)
 
