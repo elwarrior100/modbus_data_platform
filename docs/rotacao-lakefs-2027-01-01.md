@@ -1,116 +1,83 @@
 # Runbook — rotação do repositório lakeFS a 1-1-2027
 
-Preparado a 2026-12-27 · Fonte: ADR-021 §2, §5, §7 e §8 · Liga a: ADR-015/016/019/020, PLAN §13, diario.md entrada 45
-**Estado: agendado para 1-1-2027** · Decisão de sequência (27-12): corre com os **scripts atuais, já ensaiados** (o
-endurecido do ADR-035 só entra depois, com o ensaio no Lima)
+Preparado a 2026-12-27 · **Fonte primária (autoritativa): `docs/runbook.md` do repo `platform` (`/Users/mac/platform`), secção "Yearly lakeFS repository rotation"** — este documento é um resumo operativo alinhado com ela · Liga a: ADR-021, PLAN §13, diario entradas 44–45
+**Estado: agendado para 1-1-2027** · Decisão de sequência (27-12): corre com os **scripts commitados, já ensaiados** (o endurecido do ADR-035 só entra depois, com o ensaio no Lima)
 
-> **É manual?** Sim — a execução é **na Oracle e conduzida por ti** (eu não tenho acesso à Oracle a partir daqui, e o
-> projeto não me deixa operar lá). O script `scripts/lakefs-rotate.sh` (+ `lakefs_rotate.py`, no repositório de
-> infraestrutura/plataforma) automatiza o pesado — seed, conferência objeto a objeto, release de arranque, proteção do
-> antigo, metadados — mas a pausa, o `--apply`, a edição do `lake.env` + commit, o resume e as verificações são
-> conduzidos manualmente. **Tudo é ensaio por omissão; só `--apply` faz.**
-> Os comandos abaixo vêm do ADR-021 §7.3 — **confirma a sintaxe exata contra o script no repo de infraestrutura** antes do dia.
+> **É manual?** Sim — execução na Oracle, conduzida por ti. O script automatiza o pesado (seed, conferência, hooks, proteção, metadados); a pausa, o `--apply`, a edição do `lake.env`+commit, o resume e as verificações são conduzidos por ti. **Tudo é dry run por omissão; só `--apply` faz. Todo o comando exige `--env local|oracle` explícito** (o script nunca infere) e `KUBECONFIG=~/.kube/oracle.yaml` (o default do script aponta para um ficheiro do Lima inexistente neste Mac).
+> Comandos verificados a 27-12 contra o cabeçalho de `scripts/lakefs-rotate.sh` e contra o runbook oficial.
 
-## 0. Pré-requisitos — verificados por LEITURA no cluster Oracle a 27-12
+## 0. Estado verified a 27-12 (leitura; kubectl --kubeconfig ~/.kube/oracle.yaml + repo platform)
 
-Acesso de leitura confirmado a 27-12 via `kubectl --kubeconfig ~/.kube/oracle.yaml` (servidor `https://platform-oracle:6443`;
-atenção: o `KUBECONFIG` por omissão aponta para um ficheiro do Lima inexistente — usar sempre `--kubeconfig` explícito).
-**Leitura está permitida; qualquer escrita ou operação de produção só com autorização explícita tua, operação a operação.**
+- [x] `envs/oracle/lake/lake.env`: `LAKEFS_REPOSITORY=industrial-lake`, `LAKE_BUCKET=lake` (valores corretos pré-rotação)
+- [x] `scripts/check-lake-name.sh` **passa** (exit 0): o nome só vive nos lake.env
+- [x] `make test-scripts` no platform: **todos OK** (restore-mode, lakefs-rotate helper, lakefs-rotate, spool-retention quarantine, lake prune/proof) — com kubectl falso, não tocam no cluster
+- [x] `restore-from-oracle.sh` com a **pasta por bucket já commitada** (`84adb0c`) — item do ADR-021 §8 feito
+- [x] Cluster Oracle: ConfigMap `lake-repository` nos **5 namespaces** com a label `platform/lake-config=true`; `kubectl -n ingest exec deploy/writer -- printenv LAKEFS_REPOSITORY` → `industrial-lake`; workers do Airflow (pod_template em `airflow-config`), GC, ops (drill/freshness) e lake-sync (`LAKE_BUCKET`) todos leem do ConfigMap
+- [x] Pausa: sem pods Pending; Jobs todos Complete; cost-guard a correr; Argo CD tudo Synced/Healthy com auto-sync (incl. `lake-config`); writer e scheduler a 1 réplica
+- [x] Runbook oficial existe: `platform/docs/runbook.md` §"Yearly lakeFS repository rotation"
 
-O ADR-021 (§8, 10-12) listava pendências «por fazer antes de 1-1-2027»; a leitura ao cluster mostra que a parte de
-leitura da variável **já está aplicada**. Verificado sem escrita no cluster:
+**⚠️ Atenção operacional (descoberta a 27-12):** o working tree do `platform` tem **14 ficheiros não commitados** (+790/−188) — o endurecimento do ADR-035 do lado da infra (`lakefs-rotate.sh` +384 linhas, `restore-mode.sh`, `lake-backup-prune.sh`, monitoring/S5, admission, CI). Passam em `make test-scripts`, mas **a rotação de 1-1 NÃO deve ser corrida a partir desse working tree**: correria código não commitado e não ensaiado no Lima — exatamente o risco que a decisão (a) de 27-12 queria evitar. Corre a partir de um **checkout limpo no commit `cd2b1fc`** (scripts commitados e ensaiados), ou depois de commitares, ensaiares no Lima e promoveres.
 
-- [x] ConfigMap `lake-repository` existe nos **5 namespaces** (ingest, airflow, data, ops, backup), 2 chaves cada, todos a
-      apontarem `industrial-lake / lake` (criados há ~16 dias, ~11-12)
-- [x] **writer** (ingest): `LAKEFS_REPOSITORY` vem do ConfigMap (`configMapKeyRef lake-repository.LAKEFS_REPOSITORY`)
-- [x] **Airflow workers**: o `pod_template_file.yaml` (dentro do configmap `airflow-config`) injeta `LAKEFS_REPOSITORY`
-      do ConfigMap `lake-repository` (serviceAccount `airflow-worker`) — os workers do KubernetesExecutor nascem com ela
-- [x] **GC** (data/lakefs-gc): `REPOSITORY` vem do ConfigMap (`lake-repository.LAKEFS_REPOSITORY`)
-- [x] **ops**: `lake-restore-drill`, `silver-freshness` e `pipeline-freshness` leem `LAKEFS_REPOSITORY` do ConfigMap
-- [x] **cópia** (backup/lake-sync, initContainer `bundle`): `LAKE_BUCKET` vem do ConfigMap (`lake-repository.LAKE_BUCKET`)
-- [x] Estado para a pausa: **sem pods Pending**; todos os Jobs `Complete`; **cost-guard a correr** (último job há ~39 min)
-
-Ainda **por confirmar** (não visível só por kubectl, ou fora deste repo):
-
-- [ ] Chave `lake-reader` com o bucket novo `lake-2027` — `scripts/seaweedfs-lake-reader.sh lake lake-2027`, **feita em
-      dezembro, não no dia** (mexe no cofre e reinicia o SeaweedFS); confirmar no repo de infraestrutura/SeaweedFS
-- [ ] **Dry run na Oracle** com os números reais (tamanho do antigo, `_lakefs/`, disco livre ≥ 2× cópia + 2 GB)
-- [ ] No **repo de infraestrutura**: git commitado e CI verde (incl. `scripts/check-lake-name.sh`) e
-      `restore-from-oracle.sh` com a pasta por bucket (ADR-021 §8)
-- [ ] Lembrete no calendário (além do loop agendado nesta sessão)
-
-## 1. No dia, de manhã — números e decisão (sem `--apply`)
-
-- [ ] Correr `status` / dry run: tamanho real do antigo (main por pasta, bucket inteiro, quanto é `_lakefs/`), disco
-      livre do SeaweedFS **≥ 2× a cópia + 2 GB**, `lake.env` do cluster a nomear o antigo
-- [ ] **Regra dos 2 dias vs data fixa:** se o completo semanal do antigo cair a 30 ou 31-12, decidiu-se no ensaio que se
-      roda na mesma a 1-1 e se apagam à mão, depois de o novo ter o seu completo verificado, os pacotes do antigo que
-      já não são precisos (nome escrito à mão, como o `lake-backup-prune.sh`). Alternativa: adiar 1–2 dias. **Decide no
-      dia, com o script a mostrar os números.**
-
-## 2. Pausa (o script conduz; tu confirmas)
-
-- [ ] Argo CD sem auto-sync; writer e scheduler a 0; GC, backups, retention e drill suspensos; **pods Pending e Jobs
-      ativos bloqueiam a pausa**; erros de API não são mascarados (ADR-035)
-- [ ] O lakeFS **fica no ar**; o collector continua a encher o spool — **nada se perde** (o writer recupera o atraso ao
-      retomar, lotes até 20 000 linhas)
-
-## 3. Rotação (o passo pesado, automatizado)
+## 1. Em dezembro (uma vez, antes do dia) — por ti
 
 ```bash
-scripts/lakefs-rotate.sh rotate industrial-lake industrial-lake-2027 lake-2027 --apply
+cd /Users/mac/platform
+export KUBECONFIG="$HOME/.kube/oracle.yaml"     # obrigatório: o default apunta para o Lima (inexistente)
+
+# 1.1 Chave lake-reader com o bucket novo (DUAS fases; a 2.ª reinicia o SeaweedFS — não no dia):
+./scripts/seaweedfs-lake-reader.sh lake lake-2027                                    # fase 1: vault (OCI CLI + terraform outputs)
+KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/seaweedfs-lake-reader.sh --apply       # fase 2: ExternalSecrets + restart SeaweedFS
+# (antes da rotação a chave lê TANTO o bucket atual como o novo; depois do delete-old só o novo)
+
+# 1.2 Dry run na Oracle (SÓ LEITURA — nada muda; poucos pedidos de leitura ao Object Storage):
+KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh rotate industrial-lake industrial-lake-2027 lake-2027 --env oracle
+# imprime: tamanho do main e do bucket (_lakefs/ = metadados), disco livre, data do FULL bundle mais recente da cópia
 ```
 
-O que o script faz (ADR-021 §7.3) — verifica no output:
-- [ ] Seed a €0: S3 CopyObject do lado do servidor (nada passa pelo Mac nem pelo Object Storage), **mesmo checksum e
-      tamanho** (`linkPhysicalAddress`); um commit (`rotation: state of industrial-lake main`) + merge **antes** dos hooks
-- [ ] `_archive/industrial-lake/commits.jsonl` (registo do main) e `tags.json`
-- [ ] **Conferência objeto a objeto** (caminho, checksum, tamanho) — no ensaio: `917/917, missing 0, extra 0, different 0`
-- [ ] Hooks instalados (G2, G3, proteção de ações e tags) e **release de arranque com o mesmo nome** + `LATEST_STABLE`
-      no novo (hooks `release_pre_create_tag` / `release_pointer_pre_merge` a passar)
-- [ ] Antigo **só de leitura**: proteção de branch `*` + metadados `rotated_to`, `rotated_at`, `delete_not_before` (+30 dias)
+Guarda os outputs para o `diario.md`. Confirma no dry run: repo novo e bucket **não existem**; disco livre **≥ 2× cópia + 2 GB**; `lake.env` do cluster nomeia o antigo.
 
-## 4. Troca do nome (manual, git)
-
-- [ ] Editar `envs/<env>/lake/lake.env`: `LAKEFS_REPOSITORY=industrial-lake-2027` e `LAKE_BUCKET=lake-2027`; commit + push
-- [ ] A aplicação Argo CD **`lake-config` (onda 1)** aplica o ConfigMap `lake-repository` em todos os namespaces
-- [ ] No **mesmo commit**: `lake-sync` (cópia) e `lake-restore-drill` (ensaio) passam para o bucket novo — o antigo sai
-      da GC, da cópia e do ensaio **sozinho**
-
-## 5. Retoma e verificação (manual)
+## 2. No dia 1-1 (~30 min de trabalho, ~5 min sem escritas no lake; o collector enche o spool)
 
 ```bash
-scripts/lakefs-rotate.sh resume industrial-lake industrial-lake-2027 --apply
+cd /Users/mac/platform
+export KUBECONFIG="$HOME/.kube/oracle.yaml"
+
+# 2.1 Dry run outra vez. Se disser "REFUSED: within 2 days of a full bundle" (o FULL semanal caiu a 30/31-12):
+#     esperar 1–2 dias OU seguir com --accept-full-overlap e depois podar a cópia antiga à mão (dry run primeiro):
+#     ./scripts/lake-backup-prune.sh --copy lake --retired --new-copy lake-2027 \
+#       --repository industrial-lake-2027 --drill-job <kept-ops-job>
+
+# 2.2 Rotação (pausa → bucket+repo → cópia server-side €0 + _archive → hooks → release de arranque +
+#     LATEST_STABLE → antigo read-only com rotation_new_head registado). Idempotente: se falhar, repete.
+KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh rotate industrial-lake industrial-lake-2027 lake-2027 --apply --env oracle
+# Exceção: se parou depois de criar SÓ o bucket, o script recusa para inspeção (bucket vazio: apaga ou corre lakefs-repo.sh uma vez).
+
+# 2.3 Troca do nome (manual, git):
+#     envs/oracle/lake/lake.env → LAKEFS_REPOSITORY=industrial-lake-2027, LAKE_BUCKET=lake-2027
+#     commit + push + ./scripts/promote-oracle.sh
+
+# 2.4 Resume (Argo CD volta a ligar-se, writer verificado, 1.º commit bronze no novo, reconciliação spool↔bronze
+#     obrigatória, dump, 1.ª cópia FULL de lake-2027 e restore drill; CronJobs só retomam depois de tudo OK):
+KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh resume industrial-lake industrial-lake-2027 --apply --env oracle
 ```
 
-- [ ] Writer e scheduler sobem; **reconciliação spool ↔ bronze sem faltas** (no ensaio: 0 em falta, 0 a mais, 0 duplicados)
-- [ ] Uma hora de silver passa o G2 **no novo** (branch de autópsia no novo se falhar)
-- [ ] **Ensaio de restauro do novo com `OK`** (obrigatório para o `delete-old` de depois)
-- [ ] Gold do dia seguinte normal; consumidores (BI) sem mudança de nome de release
-- [ ] **Alarmes de 12 GB (cópia) e 15 GB (total) podem disparar nos 9 dias de transição — é esperado**, o script avisa
+**Manhã seguinte:** `silver-freshness`/`pipeline-freshness` quietos; `gold_daily` 02:40 fez release no repo novo; `lake-sync` 03:00 incremental de `lake-2027`; `lake-restore-drill` 04:15 diz `industrial-lake-2027: ... OK` (e lista `industrial-lake` como "not checked"). Domingo: GC corre no novo. **Alarmes de 12/15 GB podem disparar nos 9 dias de transição — esperado.**
 
-## 6. Se algo correr mal
+## 3. Se algo correr mal
 
-- [ ] `--apply` parado a meio: **repetir o mesmo comando continua** (o seed reconhece-se pelo commit)
-- [ ] Volta ao estado anterior (ensaiada a 10-12, ~6 min): writer/scheduler a 0, lotes exportados para o ensaio voltam a
-      `pending` e são reescritos pelo caminho normal (G1), proteção do antigo reposta, `undo-read-only`, ConfigMaps
-      repostos, auto-sync reposto, reconciliação OK no antigo
-- [ ] Nota do ensaio: o selfHeal do Argo CD **não tira** uma variável acrescentada com `kubectl set env` — numa rotação
-      real a variável vem do git, por isso não acontece
+- Repetir o mesmo comando (idempotente); exceção do bucket vazio ver §2.2.
+- Antes do resume: `KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh undo-read-only industrial-lake --apply --env oracle` (só com todos os consumidores ainda no antigo e o main novo exatamente em `rotation_new_head`).
+- Nota do ensaio de 10-12: o selfHeal do Argo CD **não tira** uma variável acrescentada com `kubectl set env` — na rotação real a variável vem do git, por isso não acontece.
 
-## 7. Depois, a ~31-01-2027 (30 dias): `delete-old`
+## 4. ~31-01-2027 (30 dias depois): `delete-old`
 
 ```bash
-scripts/lakefs-rotate.sh delete-old industrial-lake --apply
+KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh delete-old industrial-lake --apply --env oracle
 ```
 
-Recusas automáticas (todas têm de passar): antes de `delete_not_before`; **qualquer** ConfigMap `lake-repository` que não
-nomeie o novo; sem 25 releases e `LATEST_STABLE` no novo; sem ensaio de restauro do novo com sucesso; reconciliação a
-falhar; outro repositório a usar o mesmo bucket. Depois **pede o nome escrito à mão** e apaga repositório **e bucket
-`lake`**. O prune da cópia no Object Storage (`--retired`/legacy) exige prova: `--new-copy`, `--repository`,
-`--drill-job` — full + todos os bundles do catálogo mais recente + drill posterior com `OK` (ADR-035).
+Só depois dos 30 dias, se o novo passou reconciliação, restore drill e um mês de releases; **pede o nome escrito à mão**; apaga o repositório lakeFS e **depois o bucket `lake`**, verificando a ausência via S3. Recusas automáticas: `delete_not_before`, ConfigMaps a apontar ao antigo, releases/LATEST_STABLE, drill, reconciliação, bucket partilhado. **Nada disto acontece sozinho** — sem este comando o antigo fica read-only para sempre. O prune da cópia no Object Storage (`--retired`) exige prova: `--new-copy`, `--repository`, `--drill-job` (ADR-035).
 
-## 8. Registo
+## 5. Registo
 
-- [ ] Resultados (números do dry run, output da conferência objeto a objeto, reconciliação, restauro) no `docs/diario.md`
-- [ ] Atualizar PLAN §13 e o estado do ADR-021; só depois agendar o ensaio no Lima + promoção do ADR-035
+- [ ] Outputs (dry run, conferência objeto a objeto, reconciliação, drill) no `docs/diario.md` do modbus
+- [ ] Atualizar PLAN §13 e o estado do ADR-021; só depois agendar o ensaio no Lima + promoção do ADR-035 (checklist em `docs/ensaio-lima-promocao-adr-035.md`)
