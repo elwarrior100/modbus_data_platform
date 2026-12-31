@@ -34,11 +34,11 @@ forjável por quem criasse pods em `monitoring`.
 4. **O cost-guard continua armado durante o restauro.** Suspender o corta-custos violaria o requisito de custo zero.
    Ele não escreve nos dados restaurados; um SOFTSTOP interrompe o restauro graciosamente e exige resolução antes de
    continuar. É uma exceção de segurança documentada, não uma afirmação de que o job é read-only.
-5. **Prune destrutivo com prova ligada ao destino.** `--retired` exige `--copy` explícito, `--new-copy`,
-   `--repository` e `--drill-job`. A prova exige um full e todos os bundles referenciados no catálogo mais recente,
-   um Job bem-sucedido iniciado depois desse catálogo e um log `OK` do repositório indicado. A limpeza de objetos
-   legacy exige a mesma prova **da mesma cópia**, além dos 7 dias. A ordenação de fulls usa o timestamp do ciclo,
-   não a ordem da listagem.
+5. **Prune destrutivo recusado por confused deputy.** Os candidatos vêm de nomes/catálogos num prefixo que a VM
+   pode escrever; uma prova de restaurabilidade não autentica essa metadata. `lake-backup-prune.sh` fica em
+   **dry-run only** e `--apply` é recusado antes de qualquer chamada OCI, sem bypass. A expiração permanece nas
+   lifecycle rules da OCI. A prova ligada a contexto/cluster/Job/owner é mantida como requisito para qualquer
+   futura operação destrutiva separadamente autorizada, com proveniência autenticada fora do prefixo gravável pela VM.
 6. **S5 por isolamento, não por labels.** O node-exporter move-se para `kube-system`, com RBAC restringido; o
    Prometheus seleciona ServiceMonitors/PodMonitors de `monitoring` e `kube-system`. A admission policy deixa de ter
    qualquer exceção em `monitoring`, que passa a PSS `baseline` (aviso `restricted`).
@@ -57,6 +57,6 @@ A verificação usa testes de regressão Python, `kubectl`/OCI simulados e o ren
 `delete-old`, prune `--apply` nem alterações na Oracle. A promoção da mudança S5 moverá DaemonSet/Service/ServiceAccount/
 ServiceMonitor entre namespaces e pode causar uma janela curta de métricas; deve ser ensaiada primeiro no Lima.
 
-Os operadores passam a ter de indicar a prova ao limpar cópias retired/legacy. Esta fricção é intencional: uma operação
-destrutiva sem prova falha antes de apagar. Os resultados concretos dos testes ficam registados no `docs/diario.md`
-antes de qualquer commit/promotion.
+Os operadores podem inspecionar candidatos em dry-run, mas não apagar através deste script: uma operação destrutiva
+sem proveniência autenticada falha antes de qualquer chamada OCI. Os resultados concretos dos testes ficam registados
+no `docs/diario.md` antes de qualquer commit/promotion.

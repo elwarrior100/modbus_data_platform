@@ -6,6 +6,11 @@
 
 **Atualização (10-12):** script e ensaio feitos (avaliação de 08-12, achado C1); ver secções 7 e 8.
 
+**Adendo (27-12-2026):** o apagamento manual descrito em 5.2(4) está **revogado**. `lake-backup-prune.sh` é
+**dry-run only** e recusa `--apply` por confused deputy: nomes/catálogos num prefixo gravável pela VM não autenticam
+os candidatos. A expiração fica nas lifecycle rules da OCI; qualquer remoção manual excecional exige um procedimento
+separado, autorizado e com proveniência autenticada fora desse prefixo.
+
 ## 1. O problema, em simples
 
 O lakeFS funciona como o git: cada lote do writer e cada hora de silver são um **commit** (~240 por dia), e cada
