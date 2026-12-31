@@ -15,6 +15,9 @@ trigger nunca pode fazer falhar a escrita do collector:
 - só se convertem os nós da tabela `live.nodes`, gerada a partir do `nodes.yaml` (o mesmo contrato do G1). Os
   números passam a `double precision`; os booleanos a 1/0; os instantes (`device_clock`) não entram. Um nó
   desconhecido é ignorado (quem o trata é o G1).
+- um valor `Good`/`Uncertain` com `raw_value` NULL (contrato G1-05) ou um booleano que não é `true`/`false`
+  (G1-04) **não entra no live como NULL silencioso**: conta no `live.health` e a amostra fica só no spool e no
+  bronze (a verdade). O NULL legítimo — leitura `Bad` — continua a entrar com `value` NULL.
 
 O instante de cada leitura é o do dispositivo (`source_ts`), a menos que o relógio dele esteja desalinhado mais de
 60 s do gateway (a mesma regra `clock_skew` da silver, ADR-018); aí usa-se o do gateway, e por fim o da ingestão.
@@ -34,6 +37,7 @@ log = logging.getLogger("ingest.live")
 
 LIVE = "live"
 SKEW_US = 60 * 1_000_000            # o mesmo limite do clock_skew da silver (pipelines/src/silver/transform.py)
+BAD_BIT = 0x80000000                # StatusCode OPC UA: os dois bits mais altos 10 = Bad (o mesmo da g1.is_bad)
 NUMERIC = {"double", "uint16", "uint32", "int16", "int32", "float"}
 
 
@@ -48,32 +52,10 @@ def node_rows(nodes: dict[str, str] | None = None) -> list[tuple[str, str, str, 
     return out
 
 
-def _sql(live: str, ts: str) -> str:
-    """`ts`: o esquema onde está a extensão timescaledb (normalmente public)."""
-    return f"""
-CREATE SCHEMA IF NOT EXISTS {live};
-CREATE TABLE IF NOT EXISTS {live}.nodes (
-    node_id TEXT PRIMARY KEY, asset TEXT NOT NULL, tag TEXT NOT NULL, kind TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS {live}.health (
-    id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id), failures BIGINT NOT NULL DEFAULT 0,
-    last_error TEXT, last_at TIMESTAMPTZ);
-INSERT INTO {live}.health DEFAULT VALUES ON CONFLICT DO NOTHING;
-CREATE TABLE IF NOT EXISTS {live}.readings (
-    time TIMESTAMPTZ NOT NULL,
-    asset TEXT NOT NULL,
-    tag TEXT NOT NULL,
-    value DOUBLE PRECISION,                -- NULL quando o OPC UA disse que a leitura é má (status em `status`)
-    status BIGINT NOT NULL,
-    ingest_time TIMESTAMPTZ NOT NULL,      -- quando o collector a recebeu: serve para medir a latência
-    clock_skew BOOLEAN NOT NULL);
-SELECT {ts}.create_hypertable('{live}.readings', {ts}.by_range('time', INTERVAL '1 day'), if_not_exists => true);
-CREATE INDEX IF NOT EXISTS readings_asset_tag_time ON {live}.readings (asset, tag, time DESC);
-ALTER TABLE {live}.readings SET (timescaledb.compress, timescaledb.compress_segmentby = 'asset, tag',
-                                  timescaledb.compress_orderby = 'time DESC');
-SELECT {ts}.add_compression_policy('{live}.readings', INTERVAL '1 day', if_not_exists => true);
-SELECT {ts}.add_retention_policy('{live}.readings', INTERVAL '7 days', if_not_exists => true);
-
-CREATE OR REPLACE FUNCTION live_copy() RETURNS trigger LANGUAGE plpgsql
+def _live_copy_sql(live: str) -> str:
+    """A função `live_copy` e o trigger na `events`, separados do resto do `_sql`: a função não usa nada do
+    Timescale, por isso os testes sem a extensão aplicam só este bloco a tabelas normais."""
+    return f"""CREATE OR REPLACE FUNCTION live_copy() RETURNS trigger LANGUAGE plpgsql
 SET lock_timeout = '100ms' AS $fn$
 DECLARE
     n RECORD;
@@ -87,9 +69,23 @@ BEGIN
             RETURN NULL;                                  -- nó desconhecido ou um instante: não é para o live
         END IF;
         IF NEW.raw_value IS NULL THEN
+            -- G1-05: Bad => raw_value nulo; Good/Uncertain => não nulo. Um Good/Uncertain com raw_value NULL não
+            -- entra no live como NULL silencioso (pareceria uma leitura má): conta no live.health e não se copia.
+            IF NEW.opcua_status_code < {BAD_BIT} THEN
+                RAISE EXCEPTION 'raw_value NULL com status % (Good/Uncertain; viola o G1-05)', NEW.opcua_status_code;
+            END IF;
             v := NULL;
+        ELSIF NEW.opcua_status_code >= {BAD_BIT} THEN
+            -- G1-05 também no sentido contrário: Bad => raw_value nulo. Um Bad com valor não entra no live
+            -- (apareceria um gráfico com um valor "bom" de uma leitura que o OPC UA disse ser má): conta e não copia.
+            RAISE EXCEPTION 'raw_value % com status Bad % (Bad exige raw_value NULL; viola o G1-05)',
+                NEW.raw_value, NEW.opcua_status_code;
         ELSIF n.kind = 'boolean' THEN
             v := CASE NEW.raw_value WHEN 'true' THEN 1 WHEN 'false' THEN 0 END;
+            IF v IS NULL THEN
+                -- sem ELSE no CASE: um booleano inválido ('"yes"', '1', ...) era NULL silencioso. Conta e não copia.
+                RAISE EXCEPTION 'booleano inválido % (esperava true ou false)', NEW.raw_value;
+            END IF;
         ELSE
             v := NEW.raw_value::double precision;
         END IF;
@@ -111,7 +107,33 @@ BEGIN
     RETURN NULL;
 END
 $fn$;
-CREATE OR REPLACE TRIGGER live_copy AFTER INSERT ON events FOR EACH ROW EXECUTE FUNCTION live_copy();
+CREATE OR REPLACE TRIGGER live_copy AFTER INSERT ON events FOR EACH ROW EXECUTE FUNCTION live_copy();"""
+
+
+def _sql(live: str, ts: str) -> str:
+    """`ts`: o esquema onde está a extensão timescaledb (normalmente public)."""
+    return f"""
+CREATE SCHEMA IF NOT EXISTS {live};
+CREATE TABLE IF NOT EXISTS {live}.health (
+    id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id), failures BIGINT NOT NULL DEFAULT 0,
+    last_error TEXT, last_at TIMESTAMPTZ);
+INSERT INTO {live}.health DEFAULT VALUES ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS {live}.readings (
+    time TIMESTAMPTZ NOT NULL,
+    asset TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    value DOUBLE PRECISION,                -- NULL quando o OPC UA disse que a leitura é má (status em `status`)
+    status BIGINT NOT NULL,
+    ingest_time TIMESTAMPTZ NOT NULL,      -- quando o collector a recebeu: serve para medir a latência
+    clock_skew BOOLEAN NOT NULL);
+SELECT {ts}.create_hypertable('{live}.readings', {ts}.by_range('time', INTERVAL '1 day'), if_not_exists => true);
+CREATE INDEX IF NOT EXISTS readings_asset_tag_time ON {live}.readings (asset, tag, time DESC);
+ALTER TABLE {live}.readings SET (timescaledb.compress, timescaledb.compress_segmentby = 'asset, tag',
+                                  timescaledb.compress_orderby = 'time DESC');
+SELECT {ts}.add_compression_policy('{live}.readings', INTERVAL '1 day', if_not_exists => true);
+SELECT {ts}.add_retention_policy('{live}.readings', INTERVAL '7 days', if_not_exists => true);
+
+{_live_copy_sql(live)}
 
 -- G1 para o dashboard de qualidade (ADR-023, condição 1 da revisão): o resultado de cada lote, com o instante em que o
 -- writer o deu por terminado. O Grafana lê esta tabela pequena e nunca a spool (`events` / `batches`).
@@ -149,9 +171,49 @@ CREATE OR REPLACE TRIGGER live_g1 AFTER UPDATE OF state ON batches FOR EACH ROW
 """
 
 
+def _reconcile_nodes(cur, live: str, rows: list[tuple[str, str, str, str]]) -> None:
+    """Reconcilia a tabela DERIVADA `live.nodes` com o nodes.yaml, na transação corrente do `install`.
+    Se a tabela existir com schema errado (colunas/tipos/PK em falta ou trocados, p. ex. de um restauro
+    antigo), é apagada e recriada — o conteúdo vem todo do nodes.yaml, não há dados a perder. Se o schema
+    estiver certo, só o conteúdo é reconciliado (DELETE + upsert). Idempotente e transacional."""
+    needs_rebuild = cur.execute(
+        "SELECT to_regclass(%s) IS NOT NULL AND ("
+        "  (SELECT COUNT(*) FROM information_schema.columns"
+        "   WHERE table_schema = %s AND table_name = 'nodes') <> 4"   # colunas extra ou em falta
+        "  OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema = %s AND table_name = 'nodes'"
+        "              AND column_name = 'node_id' AND data_type = 'text' AND is_nullable = 'NO')"
+        "  OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema = %s AND table_name = 'nodes'"
+        "              AND column_name = 'asset' AND data_type = 'text' AND is_nullable = 'NO')"
+        "  OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema = %s AND table_name = 'nodes'"
+        "              AND column_name = 'tag' AND data_type = 'text' AND is_nullable = 'NO')"
+        "  OR NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema = %s AND table_name = 'nodes'"
+        "              AND column_name = 'kind' AND data_type = 'text' AND is_nullable = 'NO')"
+        "  OR NOT (SELECT COUNT(*) = 1 AND BOOL_AND(kcu.column_name = 'node_id')"
+        "          FROM information_schema.key_column_usage kcu"
+        "          JOIN information_schema.table_constraints tc"
+        "            ON tc.constraint_schema = kcu.constraint_schema"
+        "           AND tc.constraint_name = kcu.constraint_name"
+        "           AND tc.table_schema = kcu.table_schema"
+        "           AND tc.table_name = kcu.table_name"
+        "          WHERE tc.table_schema = %s AND tc.table_name = 'nodes'"
+        "            AND tc.constraint_type = 'PRIMARY KEY'))",   # PK tem de ser exatamente (node_id): uma
+        (f"{live}.nodes", live, live, live, live, live, live)).fetchone()[0]  # PK composta falha o ON CONFLICT
+    if needs_rebuild:
+        # tabela derivada: apaga-se e recria-se; a função live_copy referencia-a por nome (soft dependency
+        # do plpgsql), por isso o DROP não é bloqueado e o CREATE a seguir repõe-a na mesma transação
+        cur.execute(f"DROP TABLE {live}.nodes")
+    cur.execute(f"CREATE TABLE IF NOT EXISTS {live}.nodes ("
+                f"node_id TEXT PRIMARY KEY, asset TEXT NOT NULL, tag TEXT NOT NULL, kind TEXT NOT NULL)")
+    cur.execute(f"DELETE FROM {live}.nodes WHERE node_id <> ALL(%s)", ([r[0] for r in rows],))
+    cur.executemany(f"INSERT INTO {live}.nodes (node_id, asset, tag, kind) VALUES (%s,%s,%s,%s) "
+                    "ON CONFLICT (node_id) DO UPDATE "
+                    "SET asset = EXCLUDED.asset, tag = EXCLUDED.tag, kind = EXCLUDED.kind", rows)
+
+
 def install(dsn: str, *, live: str = LIVE, nodes: dict[str, str] | None = None) -> None:
     """Cria (ou atualiza) o esquema live, a hypertable, a tabela de nós e o trigger, numa só transação.
-    Idempotente. Precisa da extensão timescaledb já criada na base (scripts/bootstrap-postgres-ingest.sh)."""
+    Idempotente. Precisa da extensão timescaledb já criada na base (scripts/bootstrap-postgres-ingest.sh).
+    A `live.nodes` é derivada do nodes.yaml: com schema errado é recriada por `_reconcile_nodes`."""
     rows = node_rows(nodes)
     with psycopg.connect(dsn) as db, db.cursor() as cur:
         found = cur.execute("SELECT extnamespace::regnamespace::text FROM pg_extension "
@@ -159,9 +221,7 @@ def install(dsn: str, *, live: str = LIVE, nodes: dict[str, str] | None = None) 
         if found is None:
             raise psycopg.errors.UndefinedObject("a extensão timescaledb não está criada nesta base")
         cur.execute(_sql(live, found[0]))
-        cur.execute(f"DELETE FROM {live}.nodes WHERE node_id <> ALL(%s)", ([r[0] for r in rows],))
-        cur.executemany(f"INSERT INTO {live}.nodes VALUES (%s,%s,%s,%s) ON CONFLICT (node_id) DO UPDATE "
-                        "SET asset = EXCLUDED.asset, tag = EXCLUDED.tag, kind = EXCLUDED.kind", rows)
+        _reconcile_nodes(cur, live, rows)
 
 
 def try_install(dsn: str, *, live: str = LIVE) -> bool:
@@ -175,17 +235,50 @@ def try_install(dsn: str, *, live: str = LIVE) -> bool:
         return False
 
 
-def installed(dsn: str, *, live: str = LIVE) -> bool:
-    """O live está inteiro? A hypertable, o contador e o trigger ativo na `events`. Só leituras ao catálogo: não
-    bloqueia a spool (o `install`, esse, troca o trigger e prende a `events` por um instante)."""
+def installed(dsn: str, *, live: str = LIVE, nodes: dict[str, str] | None = None) -> bool:
+    """O live está inteiro? A hypertable, o contador, o g1_batches, **a tabela de nós com o schema exato do
+    contrato e o conteúdo do nodes.yaml** e os dois triggers ativos. A `live.nodes` conta: sem ela, vazia,
+    parcial, com schema errado (colunas extra/em falta, tipos trocados, NULLable, sem PK) ou com node_id
+    duplicado, o trigger ignora amostras ou falha — e o `install` falharia no ON CONFLICT. O vigia tem de
+    detetar e repor. Só leituras (catálogo e SELECT): não bloqueia nem altera a spool; a reparação é do
+    `install`, que o `ensure` chama quando isto falha."""
+    expected = sorted(node_rows(nodes))
     with psycopg.connect(dsn, connect_timeout=5) as db:
-        return db.execute(
+        if not db.execute(
             "SELECT to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL"
+            "  AND to_regclass(%s) IS NOT NULL"
             "  AND EXISTS (SELECT FROM pg_trigger WHERE tgname = 'live_copy' AND tgrelid = to_regclass('events')"
             "              AND tgenabled <> 'D')"
             "  AND EXISTS (SELECT FROM pg_trigger WHERE tgname = 'live_g1' AND tgrelid = to_regclass('batches')"
             "              AND tgenabled <> 'D')",
-            (f"{live}.readings", f"{live}.health", f"{live}.g1_batches")).fetchone()[0]
+            (f"{live}.readings", f"{live}.health", f"{live}.g1_batches", f"{live}.nodes")).fetchone()[0]:
+            return False
+        # o mesmo schema que _reconcile_nodes valida: 4 colunas exatas, text NOT NULL, PK exatamente (node_id)
+        schema_ok = db.execute(
+            "SELECT (SELECT COUNT(*) FROM information_schema.columns"
+            "        WHERE table_schema = %s AND table_name = 'nodes') = 4"
+            "   AND (SELECT COUNT(*) FROM information_schema.columns"
+            "        WHERE table_schema = %s AND table_name = 'nodes'"
+            "          AND column_name IN ('node_id','asset','tag','kind')"
+            "          AND data_type = 'text' AND is_nullable = 'NO') = 4"
+            "   AND (SELECT COUNT(*) = 1 AND BOOL_AND(kcu.column_name = 'node_id')"
+            "        FROM information_schema.key_column_usage kcu"
+            "        JOIN information_schema.table_constraints tc"
+            "          ON tc.constraint_schema = kcu.constraint_schema"
+            "         AND tc.constraint_name = kcu.constraint_name"
+            "         AND tc.table_schema = kcu.table_schema"
+            "         AND tc.table_name = kcu.table_name"
+            "        WHERE tc.table_schema = %s AND tc.table_name = 'nodes'"
+            "          AND tc.constraint_type = 'PRIMARY KEY')",   # PK composta (node_id,asset) falha o ON CONFLICT
+            (live, live, live)).fetchone()[0]
+        if not schema_ok:
+            return False                                # schema errado: o trigger ou o install falhariam
+        try:
+            # lista ordenada (não set): duplicados no node_id não colapsam e são detetados pela contagem
+            found = sorted(db.execute(f"SELECT node_id, asset, tag, kind FROM {live}.nodes").fetchall())
+        except psycopg.Error:
+            return False
+        return found == expected                        # vazia, parcial, duplicada ou com conteúdo errado
 
 
 def ensure(dsn: str, *, live: str = LIVE) -> bool:

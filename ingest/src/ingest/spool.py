@@ -7,6 +7,7 @@ import psycopg
 from .envelope import Event, make_batch_id
 
 TERMINAL = ("exported", "rejected", "quarantined")
+STATES = ("pending",) + TERMINAL          # os únicos estados válidos de um lote
 COLUMNS = "event_id, source, opcua_node_id, raw_value, opcua_status_code, source_ts, server_ts, ingest_ts"
 
 SCHEMA = """
@@ -87,7 +88,39 @@ class Spool:
             return [Event(*r) for r in cur.fetchall()]
 
     def set_state(self, batch_id: str, state: str, detail: str | None = None) -> None:
+        """Muda o estado de um lote, recusando o que está fora do modelo (ADR-035): a partir de um estado terminal
+        (`TERMINAL`) não se volta a `pending` nem se troca de terminal — só repetir o mesmo estado é aceite
+        (idempotente, como os passos do writer). Um estado fora de `STATES` também é recusado. Num lote
+        inexistente não faz nada (como antes).
+
+        Num estado terminal o `detail` é evidência (a autópsia do G1/quarentena) e não se apaga nem reescreve:
+        repetir o estado com o mesmo `detail` — ou com `detail=None`, que quer dizer "sem novidades" — é no-op
+        e preserva o que lá está; um `detail` novo e diferente é recusado, como a troca de estado. O
+        `SELECT … FOR UPDATE` serializa transições concorrentes do mesmo lote.
+
+        A transição de um estado NÃO terminal para `rejected`/`quarantined` EXIGE `detail` não nulo e não
+        vazio: sem evidência o lote ficaria terminal sem autópsia e uma tentativa posterior com evidência
+        seria recusada (o NULL ficaria permanente). `exported` pode ter `detail=None`."""
+        if state not in STATES:
+            raise ValueError(f"estado de lote desconhecido: {state!r}; válidos: {', '.join(STATES)}")
         with self._tx() as cur:
+            cur.execute("SELECT state, detail FROM batches WHERE batch_id = %s FOR UPDATE", (batch_id,))
+            row = cur.fetchone()
+            if row is None:
+                return                                            # lote inexistente: não faz nada (como antes)
+            current, current_detail = row
+            if current in TERMINAL:
+                if state != current:
+                    raise ValueError(f"lote {batch_id} já está no estado terminal {current!r}: "
+                                     "não volta a pending nem troca de terminal")
+                if detail is None or detail == current_detail:
+                    return                                        # idempotente: preserva a evidência existente
+                raise ValueError(f"lote {batch_id} já está em {current!r} com outro detail: "
+                                 "a evidência de um estado terminal não se reescreve")
+            if state in ("rejected", "quarantined") and not detail:
+                raise ValueError(f"lote {batch_id}: a transição para {state!r} exige detail (a evidência da "
+                                 "autópsia); sem ela o lote ficaria terminal sem evidência e um retry com "
+                                 "evidência seria recusado")
             cur.execute("UPDATE batches SET state = %s, detail = %s WHERE batch_id = %s", (state, detail, batch_id))
 
     def counts(self) -> dict:

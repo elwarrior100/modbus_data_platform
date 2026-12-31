@@ -67,12 +67,20 @@ Um lote tem **quatro estados** no spool:
 | `quarantined` | a conversão determinística dos dados para o contrato falhou; o branch ficou com `data_error.json`; estado final |
 
 `rejected` e `quarantined` não são sinónimos: o primeiro é uma decisão do G1, o segundo uma incompatibilidade de
-conversão (por exemplo, `status_code=-1` num `uint32`). Só a quarentena permite ao writer seguir imediatamente para
-os lotes seguintes. Erros de Postgres, lakeFS ou rede nunca são convertidos em quarentena: propagam-se e o lote
-continua `pending` para retry. O mesmo vale para as exceções de infraestrutura do Arrow (`ArrowCancelled`,
+conversão (por exemplo, `status_code=-1` num `uint32`). **Ambos** são terminais e **ambos** deixam o writer seguir
+imediatamente para os lotes seguintes — o lote recusado fica no branch para autópsia e não bloqueia a fila; quem
+para a fila é um erro de infraestrutura. Erros de Postgres, lakeFS ou rede nunca são convertidos em quarentena:
+propagam-se e o lote continua `pending` para retry. O mesmo vale para as exceções de infraestrutura do Arrow (`ArrowCancelled`,
 `ArrowMemoryError`, `ArrowCapacityError`, `ArrowNotImplementedError`): só erros determinísticos de dados/conversão
 (`ValueError`/`TypeError`/`OverflowError`, onde se incluem `ArrowInvalid` e `ArrowTypeError`) viram `DataError`.
 Ambos os estados terminais aparecem como `fail` em `live.g1_batches`.
+
+Os três estados terminais (`exported`, `rejected`, `quarantined`) **não têm saída**: o `Spool.set_state` recusa
+qualquer transição a partir deles — um lote terminal não volta a `pending` nem troca de terminal; só repetir o
+mesmo estado é aceite (idempotente, como os passos do writer), preservando o `detail` de rejeição/quarentena.
+A transição para `rejected` ou `quarantined` exige `detail` não vazio, para a evidência nunca ficar NULL por uma
+corrida; `exported` pode ter `detail=None`. Repetir com `detail=None` é no-op; mudar de estado ou substituir o
+`detail` terminal é recusado. Um lote terminal nunca é reprocessado.
 
 Para o levar de `pending` a `exported`, o writer executa estes passos, **todos idempotentes**
 (repetir dá o mesmo):
@@ -106,6 +114,11 @@ branch **fica por juntar** (para autópsia) com um `g1_report.json`, e o `main` 
 | G1-07 | `ingest_ts` não está mais de 5 minutos no futuro |
 | G1-08 | o número de linhas lidas do lakeFS é igual ao do spool para o lote |
 
+O trigger `live` aplica a mesma coerência de G1-05: `Bad` com valor não nulo, ou `Good`/`Uncertain` sem valor,
+é contado em `live.health` e não é copiado. O keeper só considera a instalação válida quando as tabelas/triggers
+existem **e** `live.nodes` tem as colunas e o conteúdo esperado do catálogo; tabela vazia, parcial ou com schema/conteúdo
+errado é reinstalada pelo `install()` explícito, em vez de ficar aparentemente saudável.
+
 Um `clock_skew` de 10 minutos **passa** o G1 de propósito: detetá-lo é trabalho do G2.
 
 ## 6. O que o collector garante
@@ -119,6 +132,7 @@ Um `clock_skew` de 10 minutos **passa** o G1 de propósito: detetá-lo é trabal
 
 1. matar o writer em cada passo do ciclo e reiniciar: **zero duplicados, zero perdas**
    (contagem de `event_id` distintos no lakeFS igual à do spool);
-2. injetar uma amostra malformada: o lote fica `rejected` e o `main` não muda;
+2. injetar separadamente uma violação do G1 (`rejected`) e um erro determinístico de conversão (`quarantined`):
+   em ambos os casos o `main` não muda, o `detail` fica preservado e o lote seguinte continua;
 3. desligar o gateway durante minutos: o collector reconecta sozinho;
 4. correr horas seguidas e reconciliar o spool com o lakeFS sem diferenças.
