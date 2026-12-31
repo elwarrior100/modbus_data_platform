@@ -28,6 +28,9 @@ jobs:
         project: [ingest, pipelines, ot/simulator, ot/gateway]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: test GHCR pull retry helper
+        if: matrix.project == 'ingest'
+        run: bash .github/ci/tests/pull-with-retry-test.sh
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: install socat (RS-232 virtual serial pairs for ot tests)
         run: sudo apt-get update && sudo apt-get install -y socat
@@ -82,6 +85,7 @@ jobs:
     # Push para GHCR só em main (a tag = commit SHA só faz sentido depois de merged).
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
@@ -144,9 +148,17 @@ jobs:
           else
             echo "ref=$REPOSITORY:ci-${{ github.sha }}" >> "$GITHUB_OUTPUT"
           fi
+      - name: pull the exact published digest (retry transient GHCR visibility)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: bash .github/ci/pull-with-retry.sh "$IMAGE_REF"
+      # PR builds are loaded locally; main images were pulled by digest above. Never hide
+      # a second registry read in the smoke step itself.
       - name: smoke (the exact image reference's own code imports with its dependencies)
         if: matrix.smoke != ''
-        run: docker run --rm --entrypoint python "${{ steps.image.outputs.ref }}" -c "${{ matrix.smoke }}"
+        run: docker run --pull=never --rm --entrypoint python "${{ steps.image.outputs.ref }}" -c "${{ matrix.smoke }}"
       - name: scan the exact image reference (fails on CRITICAL vulnerabilities that have a fix)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

@@ -40,3 +40,4 @@ dos ficheiros; ao criar ou mudar o estado de um ADR, atualizar esta tabela.
 | [032](032-estado-em-cada-hora.md) | O estado de cada ativo em cada hora: snapshot das flags no collector de 5 em 5 min | aceite (17-12) |
 | [034](034-riscos-seguranca-aceites.md) | Riscos de segurança aceites: identidade por VM, lakeFS admin único, credenciais partilhadas e S7 | aceite (23-12; S7 documentado em 24-12) |
 | [035](035-quarentena-e-operacoes-destrutivas.md) | Quarentena de dados inválidos, NULL no G3, restauro/rotação/prune fail-closed e isolamento S5 | proposto (24-12); código em `main` desde 27-12 (`0bfc7f8`); promoção pendente (após rotação de 1-1-2027) |
+| [036](036-ci-ghcr-visibility-retry.md) | Retry transitório na leitura do digest GHCR e smoke sem nova leitura do registo | proposto (28-12); correção local testada, CI hosted pendente |
