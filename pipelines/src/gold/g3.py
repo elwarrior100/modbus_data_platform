@@ -39,6 +39,22 @@ RUN_MIN_S = 3000                     # G3-06: uma hora conta se o ativo funciono
 ENVELOPE_Q = 0.10                    # G3-06: o intervalo normal vai do percentil 10 ao 90 das medianas diárias (não do
                                      # mín ao máx: um só dia anormal alargava-o e escondia um erro que fica)
 
+# G3-03: a matriz de valores que não podem ser negativos, por tabela e campo (build.py passos 6 e 9: os segundos,
+# kWh, m³ e contagens somam-se; os KPIs são somas das horas ou rácios dessas somas). Um `< 0` com NULL devolve
+# UNKNOWN e a linha não conta — os NULLs legítimos (volume e alarmes sem o sinal, KPIs sem base de cálculo) não
+# são rejeitados. availability/coverage/kwh_per_m3/efficiency/cop já têm intervalo próprio na regra: não se duplica.
+_KPI_NEGATIVE = ("hours", "run_s", "fault_s", "no_data_s", "planned_stop_s", "planned_with_data_s", "run_planned_s",
+                 "failures", "alarms", "energy_kwh", "energy_s", "volume_m3", "useful_kwh", "useful_basis_kwh",
+                 "mtbf_h", "mttr_h", "alarms_per_24h_run")
+NEGATIVE_FIELDS = {
+    "fact_asset_hour": ("run_s", "starting_s", "stopped_s", "fault_s", "maintenance_s", "no_data_s",
+                        "planned_stop_s", "planned_s", "planned_with_data_s", "run_planned_s",
+                        "failures", "alarms", "energy_kwh", "energy_s", "volume_m3", "volume_s",
+                        "useful_kwh", "useful_basis_kwh"),
+    "kpi_asset_shift": _KPI_NEGATIVE,
+    "kpi_asset_day": _KPI_NEGATIVE,          # as duas tabelas de KPIs têm as mesmas colunas numéricas
+}
+
 
 @dataclass
 class Report:
@@ -53,10 +69,16 @@ class Report:
 
     @property
     def summary(self) -> str:
+        """Uma linha para o humano: os achados que importam (warn/blocker), até 4. Se só houver `info`, DIZ isso —
+        "sem achados" só quando não existe finding nenhum (com findings `info` registados na atestação,
+        dizer "sem achados" seria mentira)."""
         shown = [f for f in self.findings if f.severity != "info"][:4]
-        if not shown:
-            return "sem achados"
-        return "; ".join(f"{f.id}{'/' + f.asset if f.asset else ''} {f.severity}: {f.detail}" for f in shown)
+        if shown:
+            return "; ".join(f"{f.id}{'/' + f.asset if f.asset else ''} {f.severity}: {f.detail}" for f in shown)
+        if self.findings:
+            return "só findings info (sem warn nem blocker): " + "; ".join(
+                f"{f.id}{'/' + f.asset if f.asset else ''} info: {f.detail}" for f in self.findings[:4])
+        return "sem achados"
 
     def attestation(self, files: dict[str, str], inputs: dict | None = None) -> bytes:
         """O ficheiro `_gates/g3/dt=….json`. `files`: caminho gold → checksum do lakeFS (o que o hook confere).
@@ -111,6 +133,19 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
         if count:
             f.append(Finding(rule, "blocker", count, 0, f"{table}: {count} linhas com {label}"))
 
+    def negative_check(table: str) -> None:
+        """G3-03 negativos: a matriz NEGATIVE_FIELDS desta tabela. Conta por coluna (o detalhe diz quais) e,
+        quando há alguma, quantas linhas têm pelo menos um negativo. `< 0` com NULL é UNKNOWN: os NULLs
+        legítimos não contam."""
+        columns = NEGATIVE_FIELDS[table]
+        per_column = con.execute(f"SELECT {', '.join(f'count(*) FILTER (WHERE {c} < 0)' for c in columns)} "
+                                 f"FROM {table}").fetchone()
+        bad = [(c, n) for c, n in zip(columns, per_column) if n]
+        if bad:
+            rows = one(f"SELECT count(*) FROM {table} WHERE {' OR '.join(f'{c} < 0' for c in columns)}")
+            f.append(Finding("G3-03", "blocker", rows, 0, f"{table}: {rows} linhas com valores negativos: "
+                             + ", ".join(f"{c} < 0 em {n}" for c, n in bad)))
+
     catalog = load_catalog()
     def asset_in(assets) -> str:
         values = ", ".join(_lit(a) for a in sorted(assets))
@@ -139,10 +174,31 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
         a, t, g, s = diff[0]
         f.append(Finding("G3-01", "blocker", len(diff), 0, f"{len(diff)} tags com amostras diferentes da silver "
                                                          f"(ex.: {a}.{t}: gold {g}, silver {s})"))
-    minute, hour = one("SELECT sum(samples) FROM fact_tag_minute"), one("SELECT sum(samples) FROM fact_tag_hour")
-    if minute != hour or (minute is None) != (hour is None):
-        # sum() is NULL on an empty table (other rules cover that case); a real NULL cell is caught by null_check.
-        f.append(Finding("G3-01", "blocker", minute or 0, hour or 0, f"fact_tag_minute soma {minute} amostras e fact_tag_hour {hour}"))
+    # G3-01 (minuto ↔ hora): os minutos de cada hora têm de somar as `samples` dessa hora no fact_tag_hour, por
+    # ativo/tag/HORA (FULL JOIN: deteta grupos em falta num dos lados e somas diferentes). A comparação da soma
+    # global do dia deixava passar erros compensados — uma amostra a mais numa tag (ou numa hora) e a menos noutra
+    # anulavam-se na soma total. Tabelas vazias não geram grupos nenhum (quem bloqueia isso é o G3-02).
+    per_hour = con.execute("""
+        WITH m AS (SELECT asset_id, tag_name, date_trunc('hour', minute_utc) AS hour_utc, sum(samples) AS n
+                   FROM fact_tag_minute GROUP BY ALL),
+             h AS (SELECT asset_id, tag_name, hour_utc, samples AS n FROM fact_tag_hour)
+        SELECT coalesce(m.asset_id, h.asset_id), coalesce(m.tag_name, h.tag_name), coalesce(m.hour_utc, h.hour_utc),
+               m.n, h.n
+        FROM m FULL JOIN h ON m.asset_id = h.asset_id AND m.tag_name = h.tag_name AND m.hour_utc = h.hour_utc
+        WHERE m.n IS DISTINCT FROM h.n
+        ORDER BY 1, 2, 3""").fetchall()
+    if per_hour:
+        a, t, hh, mn, hr = per_hour[0]
+        when = f"{hh:%Y-%m-%d %H:%M}" if hh is not None else "?"
+        if mn is None:
+            case = f"hora sem minutos no fact_tag_minute (o fact_tag_hour tem {hr} amostras)"
+        elif hr is None:
+            case = f"minutos sem linha no fact_tag_hour (somam {mn} amostras)"
+        else:
+            case = f"somas diferentes (minutos {mn}, hora {hr})"
+        f.append(Finding("G3-01", "blocker", len(per_hour), 0,
+                         f"{len(per_hour)} grupos ativo/tag/hora por reconciliar entre fact_tag_minute e fact_tag_hour "
+                         f"(ex.: {a}.{t} {when}: {case})"))
 
     # G3-02 buracos: a grelha completa do dia em cada série (uma hora sem dados aparece com cobertura 0, nunca
     # falta a linha). O build gera a grelha para TODO o catálogo — 24 horas por ativo no fact_asset_hour e por
@@ -200,10 +256,7 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
                      OR run_planned_s > planned_with_data_s""")
     if seconds:
         f.append(Finding("G3-03", "blocker", seconds, 0, f"{seconds} horas cujos segundos não somam 3600"))
-    negative = one("""SELECT count(*) FROM fact_asset_hour WHERE energy_kwh < 0 OR coalesce(volume_m3, 0) < 0
-                      OR useful_basis_kwh < 0 OR failures < 0 OR coalesce(alarms, 0) < 0""")
-    if negative:
-        f.append(Finding("G3-03", "blocker", negative, 0, f"{negative} horas com energia, volume ou contagens negativas"))
+    negative_check("fact_asset_hour")
     lo, hi = KWH_PER_M3
     for table in ("kpi_asset_shift", "kpi_asset_day"):
         null_check("G3-03", table, f"""
@@ -224,6 +277,7 @@ def evaluate(day: date, gold_files: dict[str, Path], silver_files: list[Path], *
             OR ({efficiency_asset} AND useful_basis_kwh > 0 AND efficiency IS NULL)
             OR ({cop_asset} AND useful_basis_kwh > 0 AND cop IS NULL)
         """, "NULL obrigatório ou condicional; NULLs sem base de cálculo continuam permitidos")
+        negative_check(table)
         for asset, value, detail in con.execute(f"""
                 SELECT asset_id, availability, 'disponibilidade fora de [0, 1]' FROM {table} WHERE availability NOT BETWEEN 0 AND 1
                 UNION ALL SELECT asset_id, coverage, 'cobertura fora de [0, 1]' FROM {table} WHERE coverage NOT BETWEEN 0 AND 1

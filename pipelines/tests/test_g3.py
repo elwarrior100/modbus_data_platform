@@ -9,6 +9,7 @@ import pytest
 from fixture_gold import SATURDAY, SUNDAY
 from gold import g3
 from gold.build import gold_path
+from silver.g2 import Finding
 from test_gold_build import build, silver_files
 
 ALL_HOURS = set(range(24))
@@ -41,7 +42,25 @@ def test_the_real_gold_passes_and_without_history_volume_and_drift_are_only_info
     result, silver, _ = sunday
     report = g3.evaluate(SUNDAY, result.files, silver, silver_hours=ALL_HOURS)
     assert report.status == "pass" and ids(report) == ["G3-05", "G3-06"] and ids(report, "info") == ["G3-05", "G3-06"]
-    assert report.rows > 40_000 and report.summary == "sem achados"
+    assert report.rows > 40_000
+    # só há findings info: o summary tem de o DIZER — com findings na atestação, dizer que não há nenhum é mentira
+    assert report.summary != "sem achados" and report.summary.startswith("só findings info")
+    assert "G3-05" in report.summary and "G3-06" in report.summary
+
+
+def test_the_summary_only_says_no_findings_when_there_are_none():
+    """Unidade, sem base: só com zero findings se diz que não há nenhum; com só `info` diz que só há info; com
+    warn mostra o warn."""
+    empty = g3.Report("2026-11-01", 0)
+    assert empty.summary == "sem achados"
+    info_only = g3.Report("2026-11-01", 0, [Finding("G3-05", "info", 0, 0.2, "sem histórico"),
+                                            Finding("G3-06", "info", 3, 7, "só 3 dias")])
+    assert info_only.summary != empty.summary
+    assert info_only.summary.startswith("só findings info")
+    assert "G3-05" in info_only.summary and "G3-06" in info_only.summary
+    mixed = g3.Report("2026-11-01", 0, [Finding("G3-05", "info", 0, 0.2, "sem histórico"),
+                                        Finding("G3-04", "warn", 2, 6, "2 horas sem silver")])
+    assert "G3-04" in mixed.summary and "só findings info" not in mixed.summary
 
 
 def test_g3_01_a_missing_sample_is_a_blocker(sunday):
@@ -50,6 +69,77 @@ def test_g3_01_a_missing_sample_is_a_blocker(sunday):
                      "SELECT * REPLACE (CASE WHEN tag_name = 'power_kw' AND hour(hour_utc) = 3 THEN samples - 1 ELSE samples END AS samples) FROM T")
     report = g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS)
     assert report.status == "fail" and "G3-01" in ids(report, "blocker")
+
+
+
+def _minute_samples(result, where):
+    """As `samples` de uma linha do fact_tag_minute real (pré-condição dos testes de reconciliação)."""
+    src = result.files[gold_path("fact_tag_minute", SUNDAY)]
+    return duckdb.connect().execute(f"SELECT samples FROM read_parquet('{src}', hive_partitioning = false) "
+                                   f"WHERE {where}").fetchone()[0]
+
+
+def test_g3_01_minute_vs_hour_catches_errors_compensated_across_tags(sunday):
+    """Na MESMA hora, uma amostra a menos numa tag e a mais noutra: a soma global do dia (e a reconciliação com a
+    silver, que lê o fact_tag_hour) não mudam — só a reconciliação minuto↔hora POR ativo/tag/hora vê o erro."""
+    result, silver, tmp = sunday
+    where = "asset_id = 'PUMP-01' AND tag_name = 'power_kw' AND hour(minute_utc) = 3 AND minute(minute_utc) = 0"
+    assert _minute_samples(result, where) >= 2          # pré-condição: há amostra para tirar (senão o teste prova nada)
+    files = tampered(result, tmp, "fact_tag_minute", f"""
+        SELECT * REPLACE (
+            CASE
+                WHEN {where} THEN samples - 1
+                WHEN asset_id = 'PUMP-01' AND tag_name = 'flow_rate'
+                     AND hour(minute_utc) = 3 AND minute(minute_utc) = 0 THEN samples + 1
+                ELSE samples
+            END AS samples
+        ) FROM T
+    """)
+    report = g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS)
+    assert ids(report, "blocker") == ["G3-01"]
+    finding = next(f for f in report.findings if f.id == "G3-01")
+    assert finding.value == 2                       # os dois grupos: power_kw −1 e flow_rate +1 na mesma hora
+    assert "somas diferentes" in finding.detail
+
+
+def test_g3_01_minute_vs_hour_catches_errors_compensated_across_hours(sunday):
+    """A MESMA tag em duas horas: −1 na hora 3 e +1 na hora 4 anulam-se na soma do dia E na soma por tag — a
+    reconciliação tem de ser por hora."""
+    result, silver, tmp = sunday
+    where = "asset_id = 'PUMP-01' AND tag_name = 'power_kw' AND hour(minute_utc) = 3 AND minute(minute_utc) = 0"
+    assert _minute_samples(result, where) >= 2          # pré-condição
+    files = tampered(result, tmp, "fact_tag_minute", f"""
+        SELECT * REPLACE (
+            CASE
+                WHEN {where} THEN samples - 1
+                WHEN asset_id = 'PUMP-01' AND tag_name = 'power_kw'
+                     AND hour(minute_utc) = 4 AND minute(minute_utc) = 0 THEN samples + 1
+                ELSE samples
+            END AS samples
+        ) FROM T
+    """)
+    report = g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS)
+    assert ids(report, "blocker") == ["G3-01"]
+
+
+def test_g3_01_minute_vs_hour_detects_groups_missing_on_either_side(sunday):
+    """FULL JOIN: uma hora sem os seus minutos (grupo só no fact_tag_hour) e minutos sem a linha de hora
+    (grupo só no fact_tag_minute) têm de ser detetados e identificados no detalhe."""
+    result, silver, tmp = sunday
+    no_minutes = tampered(result, tmp, "fact_tag_minute",
+                          "SELECT * FROM T WHERE NOT (asset_id = 'PUMP-01' AND tag_name = 'power_kw' "
+                          "AND hour(minute_utc) = 3)")
+    report = g3.evaluate(SUNDAY, no_minutes, silver, silver_hours=ALL_HOURS)
+    assert "G3-01" in ids(report, "blocker")
+    detail = "; ".join(f.detail for f in report.findings if f.id == "G3-01")
+    assert "sem minutos no fact_tag_minute" in detail and "power_kw" in detail
+    no_hour = tampered(result, tmp, "fact_tag_hour",
+                       "SELECT * FROM T WHERE NOT (asset_id = 'PUMP-01' AND tag_name = 'power_kw' "
+                       "AND hour(hour_utc) = 3)")
+    report = g3.evaluate(SUNDAY, no_hour, silver, silver_hours=ALL_HOURS)
+    assert "G3-01" in ids(report, "blocker")
+    detail = "; ".join(f.detail for f in report.findings if f.id == "G3-01")
+    assert "sem linha no fact_tag_hour" in detail
 
 
 def test_g3_02_a_missing_hour_is_a_blocker(sunday):
@@ -67,6 +157,65 @@ def test_g3_02_a_missing_hour_is_a_blocker(sunday):
 def test_g3_03_physics(sunday, table, select):
     result, silver, tmp = sunday
     assert ids(g3.evaluate(SUNDAY, tampered(result, tmp, table, select), silver, silver_hours=ALL_HOURS), "blocker") == ["G3-03"]
+
+
+
+def test_g3_03_negative_seconds_compensated_in_the_3600_sum(sunday):
+    """Segundos negativos que COMPENSAM na soma de 3600: run_s = −1 com no_data_s += run_s + 1 (e planned_stop_s = −1
+    com planned_s += planned_stop_s + 1). A regra da soma continua a ver 3600 e as outras verificações não disparam —
+    só a matriz de negativos apanha."""
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, "fact_asset_hour", """
+        SELECT * REPLACE (
+            CASE WHEN asset_id = 'MOTOR-01' AND hour(hour_utc) = 7 THEN -1 ELSE run_s END AS run_s,
+            CASE WHEN asset_id = 'MOTOR-01' AND hour(hour_utc) = 7 THEN no_data_s + run_s + 1 ELSE no_data_s END AS no_data_s,
+            CASE WHEN asset_id = 'MOTOR-01' AND hour(hour_utc) = 8 THEN planned_s + planned_stop_s + 1 ELSE planned_s END AS planned_s,
+            CASE WHEN asset_id = 'MOTOR-01' AND hour(hour_utc) = 8 THEN -1 ELSE planned_stop_s END AS planned_stop_s
+        ) FROM T
+    """)
+    report = g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS)
+    assert ids(report, "blocker") == ["G3-03"]
+
+
+@pytest.mark.parametrize("column", ["energy_s", "volume_s", "useful_kwh"])
+def test_g3_03_negative_matrix_fact_asset_hour_fields(sunday, column):
+    """Campos da matriz que a verificação antiga não olhava. `-(col + 1)`: NULL + 1 = NULL, por isso os NULLs
+    legítimos (volume_s fora da bomba) continuam NULL e não são rejeitados."""
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, "fact_asset_hour", f"SELECT * REPLACE (-({column} + 1) AS {column}) FROM T")
+    assert ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker") == ["G3-03"]
+
+
+KPI_NEGATIVE_COLUMNS = ["hours", "run_s", "fault_s", "no_data_s", "planned_stop_s", "planned_with_data_s",
+                        "run_planned_s", "failures", "alarms", "energy_kwh", "energy_s", "volume_m3",
+                        "useful_kwh", "useful_basis_kwh", "mtbf_h", "mttr_h", "alarms_per_24h_run"]
+
+
+@pytest.mark.parametrize("table", ["kpi_asset_shift", "kpi_asset_day"])
+@pytest.mark.parametrize("column", KPI_NEGATIVE_COLUMNS)
+def test_g3_03_negative_matrix_kpi_fields(sunday, table, column):
+    """Cada campo numérico dos KPIs que não pode ser negativo (build.py passo 9: somas das horas ou rácios de
+    somas). A verificação antiga não olhava a nenhum campo negativo nos KPIs. `-(col + 1)` preserva os NULLs."""
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, table, f"SELECT * REPLACE (-({column} + 1) AS {column}) FROM T")
+    assert ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker") == ["G3-03"]
+
+
+@pytest.mark.parametrize("table", ["kpi_asset_shift", "kpi_asset_day"])
+def test_g3_03_negative_matrix_keeps_legitimate_nulls(sunday, table):
+    """O contrário também tem de ser verdade: NULL < 0 é UNKNOWN, por isso os NULLs legítimos (volume sem caudal,
+    alarmes sem o sinal, mtbf/mttr sem avarias, alarms_per_24h_run sem o sinal alarm) não são rejeitados."""
+    result, silver, tmp = sunday
+    files = tampered(result, tmp, table, """
+        SELECT * REPLACE (
+            CASE WHEN asset_id <> 'PUMP-01' THEN NULL ELSE volume_m3 END AS volume_m3,
+            CASE WHEN asset_id = 'CHILLER-01' THEN NULL ELSE alarms END AS alarms,
+            CASE WHEN failures = 0 THEN NULL ELSE mtbf_h END AS mtbf_h,
+            CASE WHEN failures = 0 THEN NULL ELSE mttr_h END AS mttr_h,
+            CASE WHEN asset_id = 'CHILLER-01' THEN NULL ELSE alarms_per_24h_run END AS alarms_per_24h_run
+        ) FROM T
+    """)
+    assert "G3-03" not in ids(g3.evaluate(SUNDAY, files, silver, silver_hours=ALL_HOURS), "blocker")
 
 
 @pytest.mark.parametrize("table,column,rule", [
