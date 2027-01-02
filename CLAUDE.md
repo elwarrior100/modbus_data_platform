@@ -1,4 +1,4 @@
-# Regras de trabalho — modbus_data_plataform
+# Regras de trabalho — modbus_data_platform
 
 ## Regra #1: o Claude escreve o código
 

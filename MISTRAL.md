@@ -1,4 +1,4 @@
-# Regras de trabalho — modbus_data_plataform
+# Regras de trabalho — modbus_data_platform
 
 > Equivalente ao `CLAUDE.md` para o Mistral Vibe. As regras do projeto são as mesmas;
 > este ficheiro existe para que o Vibe as descubra e siga.

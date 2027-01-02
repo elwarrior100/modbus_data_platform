@@ -1332,7 +1332,7 @@ metadata:
   name: modbus
   namespace: argocd
 spec:
-  description: Modbus RS-232 -> OPC UA -> lakeFS pipeline (github.com/elwarrior100/modbus_data_plataform)
+  description: Modbus RS-232 -> OPC UA -> lakeFS pipeline (github.com/elwarrior100/modbus_data_platform)
   sourceRepos:
     - https://github.com/elwarrior100/platform.git
   destinations:
@@ -1410,7 +1410,7 @@ resource "oci_core_security_list" "public" {
   <div class="simple"><b>Em português simples</b>O cofre da Oracle guarda as palavras-passe. Há dois tipos: um pago (com hardware dedicado) e um grátis (com chaves em software). Escolhemos o grátis <b>no próprio código</b>, com um comentário a dizer porquê, para ninguém o trocar por engano. E os <b>valores</b> dos segredos nunca entram no Terraform.</div>
   <div class="file">terraform/oracle/vault.tf</div>
   <div class="codebox" data-code="c-vlt" data-notes="n-c-vlt"></div>
-<script type="text/plain" id="c-vlt"># Secrets vault (OCI Vault) read by the External Secrets Operator. See modbus_data_plataform docs/adr/011.
+<script type="text/plain" id="c-vlt"># Secrets vault (OCI Vault) read by the External Secrets Operator. See modbus_data_platform docs/adr/011.
 #
 # What lives here: the compartment, the vault, the master key and WHO may read secrets.
 # What does NOT live here: secret values. Creating them with Terraform would store them in plain text in
@@ -1939,7 +1939,7 @@ spec:
   <div class="simple"><b>Em português simples</b>Com o <b>KubernetesExecutor</b>, cada tarefa corre no seu próprio pod, que nasce e morre. As DAGs vêm de um commit fixo do repositório do projeto, e a imagem das tarefas é a desse mesmo commit: código e DAG andam sempre juntos.</div>
   <div class="file">platform/airflow/values.yaml</div>
   <div class="codebox" data-code="c-afv" data-notes="n-c-afv"></div>
-<script type="text/plain" id="c-afv"># Values for the apache-airflow/airflow 1.22.0 chart, running Airflow 3.3.2 (newer than the chart's default 3.2.2). See modbus_data_plataform docs/adr/007.
+<script type="text/plain" id="c-afv"># Values for the apache-airflow/airflow 1.22.0 chart, running Airflow 3.3.2 (newer than the chart's default 3.2.2). See modbus_data_platform docs/adr/007.
 # Installed and kept in sync by Argo CD (platform/argocd/apps/airflow.yaml).
 executor: KubernetesExecutor
 
@@ -1975,7 +1975,7 @@ config:
     # DAGs to the database. Every 300 s; the bundle refresh every 600 s (a new commit changes this file and restarts
     # the pod anyway).
     min_file_process_interval: "300"
-    dag_bundle_config_list: '[{"name": "modbus", "classpath": "airflow.providers.git.bundles.git.GitDagBundle", "kwargs": {"repo_url": "https://github.com/elwarrior100/modbus_data_plataform.git", "tracking_ref": "c2d511fc3ec8008346cc1661dff73a86ba45d215", "subdir": "pipelines/dags", "refresh_interval": 600}}]'</script>
+    dag_bundle_config_list: '[{"name": "modbus", "classpath": "airflow.providers.git.bundles.git.GitDagBundle", "kwargs": {"repo_url": "https://github.com/elwarrior100/modbus_data_platform.git", "tracking_ref": "c2d511fc3ec8008346cc1661dff73a86ba45d215", "subdir": "pipelines/dags", "refresh_interval": 600}}]'</script>
 <script type="application/json" id="n-c-afv">[[3, "Cada tarefa num pod próprio: nada fica a ocupar memória entre corridas."], [22, "No máximo 2 tarefas ao mesmo tempo em toda a plataforma (2 OCPU)."], [25, "Uma DAG que está no git corre. Para parar uma DAG muda-se o git, não a interface."], [32, "Um só processo a ler as DAGs (poupança de memória)."], [36, "Relê as DAGs de 5 em 5 minutos: o código está fixo num commit."], [37, "As DAGs vêm do repositório do projeto, no commit <code>tracking_ref</code>, o mesmo da imagem das tarefas."]]</script>
   <div class="whatif"><b>E se isto não existisse?</b>As DAGs e o código das tarefas podiam divergir (DAG nova, código antigo), e um clique na interface mudava o comportamento sem ficar no git.</div>
   <details class="q"><summary>Pergunta: porque é que a DAG e a imagem das tarefas usam o mesmo commit?</summary><p>Para a DAG nunca chamar uma função que a imagem ainda não tem, ou o contrário. Atualizar é mudar os dois valores num só commit da plataforma.</p></details>
