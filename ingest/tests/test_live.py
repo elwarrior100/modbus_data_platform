@@ -22,6 +22,15 @@ def test_the_node_table_is_the_nodes_yaml_without_the_clocks():
     assert rows["ns=2;s=PUMP-01.run_hours"][3] == "number"
 
 
+def delete_jobs(dsn, live):
+    """Remove as policies que install/ensure recriam; as amostras antigas não são o alvo destes testes."""
+    with psycopg.connect(dsn, autocommit=True) as db:
+        ts = db.execute("SELECT extnamespace::regnamespace::text FROM pg_extension "
+                        "WHERE extname = 'timescaledb'").fetchone()[0]
+        db.execute(f"SELECT {ts}.delete_job(job_id) FROM timescaledb_information.jobs WHERE hypertable_schema = %s",
+                   (live,))
+
+
 @pytest.fixture
 def live(dsn):
     """Um spool num esquema novo, com o live num esquema próprio ao lado (apagado no fim)."""
@@ -33,12 +42,8 @@ def live(dsn):
     spool = Spool(dsn)
     install(dsn, live=name)
     # as amostras dos testes são de 7-11 (helpers.NOW): a retenção de 7 dias do Timescale, que corre em segundo plano,
-    # apagava-as a meio do teste. As políticas não são o que aqui se testa, por isso saem.
-    with psycopg.connect(dsn, autocommit=True) as db:
-        ts = db.execute("SELECT extnamespace::regnamespace::text FROM pg_extension "
-                        "WHERE extname = 'timescaledb'").fetchone()[0]
-        db.execute(f"SELECT {ts}.delete_job(job_id) FROM timescaledb_information.jobs WHERE hypertable_schema = %s",
-                   (name,))
+    # apagava-as a meio do teste. As políticas não são o que aqui se testa, por isso saem após cada reinstalação.
+    delete_jobs(dsn, name)
     yield spool, dsn, name
     spool.close()
     with psycopg.connect(dsn, autocommit=True) as db:
@@ -112,6 +117,7 @@ def test_install_is_idempotent_and_follows_the_nodes_yaml(live):
     spool, dsn, name = live
     install(dsn, live=name)
     install(dsn, live=name, nodes={"ns=2;s=PUMP-01.flow_rate": "double"})   # um nodes.yaml mais pequeno
+    delete_jobs(dsn, name)
     with psycopg.connect(dsn) as db:
         assert db.execute(f"SELECT node_id FROM {name}.nodes").fetchall() == [("ns=2;s=PUMP-01.flow_rate",)]
     spool.add([sample(1), sample(2, node="ns=2;s=PUMP-01.flow_rate")])
@@ -132,6 +138,7 @@ def test_the_keeper_puts_back_a_live_schema_dropped_while_the_collector_runs(liv
     assert not installed(dsn, live=name)
     spool.add([sample(1)])                                                 # perdida para o live, não para o spool
     assert ensure(dsn, live=name) and installed(dsn, live=name)
+    delete_jobs(dsn, name)
     spool.add([sample(2)])
     assert len(rows(dsn, name)) == 1 and spool.counts()["events"] == 2
 
@@ -472,6 +479,7 @@ def test_ensure_repairs_a_nodes_table_with_extra_column_end_to_end(live):
     assert not installed(dsn, live=name)
     assert ensure(dsn, live=name)
     assert installed(dsn, live=name)
+    delete_jobs(dsn, name)
     spool.add([sample(1)])
     assert len(rows(dsn, name)) == 1
 
@@ -487,6 +495,7 @@ def test_ensure_repairs_a_wrong_schema_nodes_table_end_to_end(live):
     assert not installed(dsn, live=name)
     assert ensure(dsn, live=name)                             # o vigia repara
     assert installed(dsn, live=name)
+    delete_jobs(dsn, name)
     spool.add([sample(1)])
     assert len(rows(dsn, name)) == 1                          # o trigger voltou a copiar
 
@@ -500,6 +509,7 @@ def test_ensure_repairs_a_partial_nodes_table_end_to_end(live):
     assert not installed(dsn, live=name)
     assert ensure(dsn, live=name)
     assert installed(dsn, live=name)
+    delete_jobs(dsn, name)
     spool.add([sample(1), sample(2, node="ns=2;s=MOTOR-01.alarm", value="true")])
     assert len(rows(dsn, name)) == 2                          # os nós em falta voltaram a copiar
 
