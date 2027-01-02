@@ -1,12 +1,14 @@
-# Runbook — rotação do repositório lakeFS a 1-1-2027
+# Runbook — rotação do repositório lakeFS (data reagendada)
 
-Preparado a 2026-12-27 · **Fonte primária (autoritativa): `docs/runbook.md` do repo `platform` (`/Users/mac/platform`), secção "Yearly lakeFS repository rotation"** — este documento é um resumo operativo alinhado com ela · Liga a: ADR-021, PLAN §13, diario entradas 44–45
-**Estado: agendado para 1-1-2027** · Decisão de sequência (27-12): corre com os **scripts commitados, já ensaiados** (o endurecido do ADR-035 só entra depois, com o ensaio no Lima)
+Preparado a 2026-12-27 · **Fonte primária (autoritativa): `docs/runbook.md` do repo `platform` (`/Users/mac/platform`), secção "Yearly lakeFS repository rotation"** — este documento é um resumo operativo alinhado com ela · Liga a: ADR-021, PLAN §13, diario entradas 44–46
+**Estado: ADIADA — data a reagendar depois dos gates** · Decisão revista (01-01-2027, `diario.md` entrada 46): drill fresco da máquina endurecida, CI hosted verde no SHA final e revisão independente GO antes da rotação real. O drill de rotação é distinto do ensaio de promoção ADR-035.
 
 > **É manual?** Sim — execução na Oracle, conduzida por ti. O script automatiza o pesado (seed, conferência, hooks, proteção, metadados); a pausa, o `--apply`, a edição do `lake.env`+commit, o resume e as verificações são conduzidos por ti. **Tudo é dry run por omissão; só `--apply` faz. Todo o comando exige `--env local|oracle` explícito** (o script nunca infere) e `KUBECONFIG=~/.kube/oracle.yaml` (o default do script aponta para um ficheiro do Lima inexistente neste Mac).
-> Comandos verificados a 27-12 contra o cabeçalho de `scripts/lakefs-rotate.sh` e contra o runbook oficial.
+> Comandos `--env` alinhados com o script endurecido candidato; voltar a validá-los no SHA final antes de usar.
 
 ## 0. Estado verified a 27-12 (leitura; kubectl --kubeconfig ~/.kube/oracle.yaml + repo platform)
+
+> Registo histórico, não prova do estado atual. Na última verificação apenas de leitura de 01-01-2027 às 22:51 UTC, os ConfigMaps continuavam em `industrial-lake`, 23/23 Applications estavam `Synced/Healthy` e não havia conclusão no diário. Isso não confirma se uma rotação foi iniciada ou revertida.
 
 - [x] `envs/oracle/lake/lake.env`: `LAKEFS_REPOSITORY=industrial-lake`, `LAKE_BUCKET=lake` (valores corretos pré-rotação)
 - [x] `scripts/check-lake-name.sh` **passa** (exit 0): o nome só vive nos lake.env
@@ -16,12 +18,14 @@ Preparado a 2026-12-27 · **Fonte primária (autoritativa): `docs/runbook.md` do
 - [x] Pausa: sem pods Pending; Jobs todos Complete; cost-guard a correr; Argo CD tudo Synced/Healthy com auto-sync (incl. `lake-config`); writer e scheduler a 1 réplica
 - [x] Runbook oficial existe: `platform/docs/runbook.md` §"Yearly lakeFS repository rotation"
 
-**⚠️ Atenção operacional (descoberta a 27-12):** o working tree do `platform` tem **14 ficheiros não commitados** (+790/−188) — o endurecimento do ADR-035 do lado da infra (`lakefs-rotate.sh` +384 linhas, `restore-mode.sh`, `lake-backup-prune.sh`, monitoring/S5, admission, CI). Passam em `make test-scripts`, mas **a rotação de 1-1 NÃO deve ser corrida a partir desse working tree**: correria código não commitado e não ensaiado no Lima — exatamente o risco que a decisão (a) de 27-12 queria evitar. Corre a partir de um **checkout limpo no commit `cd2b1fc`** (scripts commitados e ensaiados), ou depois de commitares, ensaiares no Lima e promoveres.
+**⚠️ Pin operativo:** `cd2b1fc` deixa de ser o pin da rotação. Não usar esse script com os comandos `--env` deste documento: o parser antigo rejeita `--env`. Até que o SHA final seja fixado depois das correções documentais, drill e CI, a rotação real está **NO-GO**. Qualquer execução futura usa checkouts limpos e destacados, `MODBUS_DIR` e `LAKEFS_ROTATE_STATE_DIR` explícitos; nunca as árvores partilhadas.
 
-## 1. Em dezembro (uma vez, antes do dia) — por ti
+## 1. Pré-requisitos antes do dia reagendado — por ti
+
+`ROTATION_CHECKOUT` tem de apontar para um checkout limpo e destacado do SHA final; nunca para `/Users/mac/platform` ou outra árvore partilhada.
 
 ```bash
-cd /Users/mac/platform
+cd "$ROTATION_CHECKOUT"
 export KUBECONFIG="$HOME/.kube/oracle.yaml"     # obrigatório: o default apunta para o Lima (inexistente)
 
 # 1.1 Chave lake-reader com o bucket novo (DUAS fases; a 2.ª reinicia o SeaweedFS — não no dia):
@@ -36,10 +40,10 @@ KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh rotate industria
 
 Guarda os outputs para o `diario.md`. Confirma no dry run: repo novo e bucket **não existem**; disco livre **≥ 2× cópia + 2 GB**; `lake.env` do cluster nomeia o antigo.
 
-## 2. No dia 1-1 (~30 min de trabalho, ~5 min sem escritas no lake; o collector enche o spool)
+## 2. No dia reagendado — somente depois dos gates (~30 min de trabalho, ~5 min sem escritas no lake; o collector enche o spool)
 
 ```bash
-cd /Users/mac/platform
+cd "$ROTATION_CHECKOUT"
 export KUBECONFIG="$HOME/.kube/oracle.yaml"
 
 # 2.1 Dry run outra vez. Se disser "REFUSED: within 2 days of a full bundle" (o FULL semanal caiu a 30/31-12):
@@ -69,9 +73,11 @@ KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh resume industria
 - Antes do resume: `KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh undo-read-only industrial-lake --apply --env oracle` (só com todos os consumidores ainda no antigo e o main novo exatamente em `rotation_new_head`).
 - Nota do ensaio de 10-12: o selfHeal do Argo CD **não tira** uma variável acrescentada com `kubectl set env` — na rotação real a variável vem do git, por isso não acontece.
 
-## 4. ~31-01-2027 (30 dias depois): `delete-old`
+## 4. 30 dias depois da rotação efetiva (data a reagendar): `delete-old`
 
 ```bash
+KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh delete-old industrial-lake --env oracle
+# Somente depois de o dry-run ser revisto e haver autorização separada:
 KUBECONFIG="$HOME/.kube/oracle.yaml" ./scripts/lakefs-rotate.sh delete-old industrial-lake --apply --env oracle
 ```
 

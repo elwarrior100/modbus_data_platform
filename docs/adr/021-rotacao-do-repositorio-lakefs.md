@@ -1,7 +1,8 @@
 # ADR-021: um repositório lakeFS por período (teto para os metadados e para a GC)
 
 **Estado:** aceite (2026-11-23, escolhas na secção 5). Script, variável única e ensaio no local feitos a 2026-12-09/10
-(secções 7 e 8, por rever); a primeira rotação real é a 1-1-2027 (runbook da plataforma).
+(secções 7 e 8, por rever); a primeira rotação real, inicialmente prevista para 1-1-2027, está **adiada** até ao drill
+endurecido, CI hosted e revisão GO (decisão de 01-01-2027, diario entrada 46).
 **Liga a:** ADR-015 (retenção e GC), ADR-016 (cópia em pacotes), ADR-019 (gold e releases), ADR-020 (crescimento do lake).
 
 **Atualização (10-12):** script e ensaio feitos (avaliação de 08-12, achado C1); ver secções 7 e 8.
@@ -10,6 +11,13 @@
 **dry-run only** e recusa `--apply` por confused deputy: nomes/catálogos num prefixo gravável pela VM não autenticam
 os candidatos. A expiração fica nas lifecycle rules da OCI; qualquer remoção manual excecional exige um procedimento
 separado, autorizado e com proveniência autenticada fora desse prefixo.
+
+**Adendo (01-01-2027):** a sequência foi revista pela entrada 46 do `diario.md`. A rotação real fica adiada até um
+drill fresco da máquina endurecida, CI hosted no SHA final e revisão independente GO; `cd2b1fc` deixa de ser o pin
+operativo. O drill de rotação é distinto do ensaio de promoção ADR-035. Para `delete-old`, a evidência aceite é a
+execução real de rotate+resume e a recusa pelo gate de 30 dias, complementada pela cobertura offline do apply com
+fakes e relógio injectável; não se alega um apply real antes do prazo nem se falsificam metadados. O primeiro
+`delete-old` real começa por dry-run e requer autorização separada.
 
 ## 1. O problema, em simples
 

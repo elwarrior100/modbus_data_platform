@@ -1,8 +1,8 @@
 # Ensaio no Lima — promoção do ADR-035
 
-Preparado a 2026-12-27 · Liga a: ADR-035, PLAN §13, diario.md entradas 44 e 45 · **Estado: por executar — por decisão de
-27-12 (diario entrada 45), o ensaio e a promoção acontecem DEPOIS da rotação de 1-1-2027**, que corre com os scripts
-atuais já ensaiados (não se promovem scripts endurecido a 5 dias de uma operação agendada sem ensaio)
+Preparado a 2026-12-27 · Liga a: ADR-035, PLAN §13, diario.md entradas 44–46 · **Estado: por executar — depois da
+rotação real reagendada**. Em 01-01-2027 foi aprovado um drill de rotação endurecido ANTES da rotação real (diario
+entrada 46); esse drill é distinto, não substitui este ensaio e não autoriza a promoção ADR-035.
 
 ## Âmbito: o que está em cada repositório (verificado a 27-12)
 
@@ -36,7 +36,7 @@ repositório de infraestrutura** (o ADR-035 referencia `platform/scripts/tests/r
 
 - [ ] `restore-mode.sh` fail-closed: NotFound ≠ `suspend` ausente ≠ erro de API; Jobs ativos (incl. Pending) bloqueiam;
       `off` falha se o auto-sync não for reposto — correr `platform/scripts/tests/restore-mode-test.sh`
-- [ ] Rotação ensaiada (já estava, per PLAN); **`prune --retired` SEM prova deve recusar** (exige `--copy`, `--new-copy`,
+- [ ] Drill de rotação endurecido concluído no runbook próprio (pré-requisito da rotação real, não deste ensaio); **`prune --retired` SEM prova deve recusar** (exige `--copy`, `--new-copy`,
       `--repository`, `--drill-job`; a idade de 7 dias, isoladamente, nunca é prova)
 - [ ] **S5:** node-exporter para `kube-system` com RBAC restringido; Prometheus lê ServiceMonitors/PodMonitors de
       `monitoring` **e** `kube-system`; admission policy sem exceção em `monitoring` (PSS `baseline`); **medir a janela

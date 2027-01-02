@@ -584,17 +584,18 @@ objetivos, as fases e os seus DoD. O estado de cada fase está no seu cabeçalho
 NULL condicionais no G3, endurecimento de restauro/rotação/prune e isolamento S5 do node-exporter. A decisão está no
 ADR-035; a promoção espera revisão e ensaio no Lima (checklist em `docs/ensaio-lima-promocao-adr-035.md`), incluindo a
 mudança de namespace do node-exporter. Resultados dos testes registados no `diario.md` (entrada 44).
-**Decisão de sequência (27-12, diario entrada 45):** a rotação de 1-1-2027 corre com os scripts atuais, já ensaiados;
-a promoção do ADR-035 fica para **depois** da rotação, seguindo o ensaio no Lima — não se promovem scripts endurecido
-a 5 dias de uma operação agendada sem ensaio.
+**Decisão de sequência revista (01-01-2027, diario entrada 46):** a rotação real está **adiada** até um drill fresco
+da máquina de estados endurecida, CI hosted verde no SHA final e revisão independente GO. O pin `cd2b1fc` deixa de ser
+operativo; o SHA final será fixado depois das correções documentais, do drill e da CI. O drill de rotação é distinto
+do ensaio de promoção ADR-035; esta promoção continua depois da rotação real e do ensaio próprio.
 
-A seguir (atualizado a 24-12):
+A seguir (atualizado a 01-01-2027):
 1. **Esperas:** validação do ML ao vivo até ~05-01-2027 (fecha a Fase 8); antes disso, `python -m ml.registry seal` na
    Oracle (Stéphane). O sha256 já é obrigatório por omissão desde 23-12 (fail-closed); `ML_ALLOW_UNSEALED=1` é a
    escape hatch temporária de migração — remover depois do seal.
-2. **Com data marcada (operação, não fases):** rotação do repositório lakeFS a 1-1-2027 (ADR-021; tudo preparado e
-   ensaiado); `delete-old industrial-lake` a partir de ~31-01-2027 (30 dias depois, o script recusa antes);
-   `SILVER_APPLY` ~fevereiro de 2027 (ADR-019: a silver só começa a sair aos 92 dias, ~23-02; ligar depois de rever o
-   primeiro relatório com dias a sair).
+2. **Operação reagendada por gates:** rotação do repositório lakeFS somente depois do drill endurecido, CI hosted e
+   revisão GO (ADR-021; data a fixar); `delete-old industrial-lake` 30 dias depois da rotação efetiva, começando por
+   dry-run e com autorização separada; `SILVER_APPLY` ~fevereiro de 2027 (ADR-019: a silver só começa a sair aos 92
+   dias, ~23-02; ligar depois de rever o primeiro relatório com dias a sair).
 3. **Aceite sem mais trabalho:** a reconstrução da Oracle numa VM nova (só `terraform plan`).
 4. **No fim:** revisão de código e atualização do livro; as perguntas da §11 (fechar as que já não interessam).

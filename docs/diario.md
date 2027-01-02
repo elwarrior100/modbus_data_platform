@@ -524,3 +524,16 @@ código e explica-o; ver CLAUDE.md.)*
     agendada, sem ensaio, era o risco a evitar. O ensaio no Lima e a promoção do ADR-035 ficam para **depois** da
     rotação (checklist em `docs/ensaio-lima-promocao-adr-035.md`, cabeçalho atualizado; PLAN §13 atualizado).
     Push do `53ea809` (diário e runbooks) feito neste mesmo dia: `0bfc7f8..53ea809`.
+46. 🟡 (2027-01-01) **Decisão de sequência revista: drill endurecido antes da rotação real; rotação adiada** —
+    aprovada pelo Stéphane. Supersede apenas a sequência/pin da entrada 45; mantêm-se as proibições de custo e as
+    operações destrutivas. A rotação real fica **NO-GO** até um drill fresco da máquina de estados endurecida, CI
+    hosted verde no SHA final e revisão independente GO. `cd2b1fc` deixa de ser o pin operativo; `abf2e91` e `07f450e`
+    são apenas candidatos iniciais, não um pin de produção. O drill de rotação é distinto do ensaio de promoção
+    ADR-035, que continua depois da rotação real. Para `delete-old`, a evidência aceite é rotate+resume e a recusa
+    real pelo gate de 30 dias, complementada pela cobertura offline do apply com fakes e relógio injectável; não se
+    alega apply real antes de 30 dias/25 releases nem se falsificam datas. O primeiro `delete-old` real começa por
+    dry-run e requer autorização separada. A revisão independente prévía deu GO condicional à mecânica e NO-GO à
+    execução enquanto a documentação se contradizia; endpoint do clone, KUBECONFIG efémero e janela do Argo no boot
+    ficam como gates no `docs/ensaio-rotacao-endurecida.md`. Antes desta entrada não tinham sido criados clones nem
+    VMs, nem tinham ocorrido operações de push, dry-run Oracle ou apply; esta decisão documental não autoriza
+    nenhuma delas.
